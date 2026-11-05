@@ -109,6 +109,8 @@ final class MonitorStore {
     private(set) var processSampleRevision: UInt64 = 0
     var topProcessName: String = "—"
     var topProcessCPU: Double = 0
+    /// Long-term per-app/process CPU history; nil keeps tests and previews off disk.
+    let usageRecorder: CPUUsageRecorder?
 
     // MARK: - Disk Clean
     var diskCategories: [DiskCategory] = []
@@ -209,6 +211,7 @@ final class MonitorStore {
 
     /// Disable all automatic sampling for previews and deterministic tests.
     init(
+        usageRecorder: CPUUsageRecorder? = nil,
         startPolling: Bool = true, processActions: ProcessActions? = nil,
         trashItem: @escaping (DiskItem) -> Bool = { DiskScanner.delete(item: $0) },
         preferences: Preferences? = nil,
@@ -220,6 +223,7 @@ final class MonitorStore {
         automaticallySchedulesPolling: Bool = true,
         processSampler: (@Sendable (Bool) -> [ProcessGroup])? = nil
     ) {
+        self.usageRecorder = usageRecorder
         pollingLifecycle = PollingLifecycle(enabled: startPolling)
         self.automaticallySchedulesPolling = automaticallySchedulesPolling
         let sampler = self.sampler
@@ -248,6 +252,7 @@ final class MonitorStore {
     /// query over them. Counters resume with new baselines; history/totals remain.
     func suspendPolling() {
         guard pollingLifecycle.suspend() else { return }
+        usageRecorder?.saveNow()
         stopCleanup()
         cleanupReview = nil
         singleItemTrashReview = nil
@@ -489,6 +494,13 @@ final class MonitorStore {
     /// One revision per sampling pass, even when values are unchanged. Detail
     /// charts must not duplicate a sample when CPU and memory change together.
     func applyProcesses(_ groups: [ProcessGroup], at timestamp: Date = .now) {
+        // Each pass covers the time since the previous accepted pass. After sleep or a
+        // restart there is no previous pass, so the zero-baseline pass is not logged.
+        if let usageRecorder, let previous = latestProcessSampleAt {
+            usageRecorder.record(
+                groups, interval: timestamp.timeIntervalSince(previous), at: timestamp,
+                isWarm: isThermallyWarm(at: timestamp))
+        }
         latestProcessSampleAt = timestamp
         processGroups = groups
         topProcessName = groups.first?.name ?? "—"

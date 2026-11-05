@@ -84,6 +84,13 @@ extension MonitorStore {
         return min(100, max(0, available / Double(memoryTotal) * 100))
     }
 
+    /// Fair or worse thermal state from a recent reading; on a fanless Mac this is
+    /// when the chassis is noticeably warm and macOS starts managing heat.
+    func isThermallyWarm(at timestamp: Date) -> Bool {
+        isFresh(latestThermalSampleAt, at: timestamp, within: 15)
+            && systemInfo.thermalState.rawValue >= ProcessInfo.ThermalState.fair.rawValue
+    }
+
     private func isFresh(_ sampledAt: Date?, at timestamp: Date, within limit: TimeInterval) -> Bool {
         guard let sampledAt else { return false }
         let age = timestamp.timeIntervalSince(sampledAt)

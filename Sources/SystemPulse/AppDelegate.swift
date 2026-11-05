@@ -7,24 +7,27 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
-    private lazy var store: MonitorStore = MonitorStore(alertSink: { [weak self] event in
-        let token = self?.preferences.alertConfigurationToken(for: event.kind)
-        let permissionToken = self?.store.notificationAuthorizationRevision
-        let notificationToken = LocalNotificationService.shared.authorizationRevision
-        Task { @MainActor [weak self] in
-            await LocalNotificationService.shared.deliver(
-                event,
-                allowDelivery: { [weak self] in
-                    guard let self else { return false }
-                    let preferences = self.preferences
-                    return self.store.notificationAuthorizationRevision == permissionToken
-                        && LocalNotificationService.shared.authorizationRevision == notificationToken
-                        && preferences.alertsEnabled
-                        && preferences.alertConfigurationToken(for: event.kind) == token
-                        && preferences.alertRules.contains { $0.kind == event.kind && $0.enabled }
-                })
-        }
-    })
+    private let usageRecorder = CPUUsageRecorder.live()
+    private lazy var store: MonitorStore = MonitorStore(
+        usageRecorder: usageRecorder,
+        alertSink: { [weak self] event in
+            let token = self?.preferences.alertConfigurationToken(for: event.kind)
+            let permissionToken = self?.store.notificationAuthorizationRevision
+            let notificationToken = LocalNotificationService.shared.authorizationRevision
+            Task { @MainActor [weak self] in
+                await LocalNotificationService.shared.deliver(
+                    event,
+                    allowDelivery: { [weak self] in
+                        guard let self else { return false }
+                        let preferences = self.preferences
+                        return self.store.notificationAuthorizationRevision == permissionToken
+                            && LocalNotificationService.shared.authorizationRevision == notificationToken
+                            && preferences.alertsEnabled
+                            && preferences.alertConfigurationToken(for: event.kind) == token
+                            && preferences.alertRules.contains { $0.kind == event.kind && $0.enabled }
+                    })
+            }
+        })
     private let preferences = Preferences.shared
     private var titleTimer: Timer?
     private var eventMonitor: Any?
@@ -138,6 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         FolderSelectionSession.shared.cancel()
         CleanupReviewWindowController.shared.close()
         store.stopPolling()
+        usageRecorder.flush()
         LocalNotificationService.shared.authorizationDidChange = nil
         if let eventMonitor {
             NSEvent.removeMonitor(eventMonitor)

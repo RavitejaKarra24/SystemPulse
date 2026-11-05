@@ -181,6 +181,11 @@ struct MainView: View {
                 searchText: $searchText,
                 onSelect: onSelectProcess
             )
+            if let recorder = store.usageRecorder {
+                CPUHistoryCard(recorder: recorder) { message, isError in
+                    store.showToast(message, isError: isError)
+                }
+            }
             SystemFooterCard(info: store.systemInfo)
 
         case .memory:
