@@ -252,18 +252,18 @@ final class MonitoringInsightsTests: XCTestCase {
         }
     }
 
-    func testTopConsumerIsFreshMulticoreSnapshotNotCausalAttribution() throws {
+    func testTopConsumerIsFreshWholeMachineSnapshotNotCausalAttribution() throws {
         let observation = try XCTUnwrap(
             insights(
                 InsightInput(
-                    topConsumerName: "Renderer", topConsumerCPU: 245,
+                    topConsumerName: "Renderer", topConsumerCPU: 24.5,
                     topConsumerSampledAt: now.addingTimeInterval(-15))
             ).first)
         XCTAssertEqual(observation.id, "cpu-consumer")
         XCTAssertEqual(observation.metric, .cpu)
-        XCTAssertTrue(observation.detail.contains("245.0%"))
+        XCTAssertTrue(observation.detail.contains("24.5%"))
         XCTAssertTrue(observation.detail.contains("15.0 seconds ago"))
-        XCTAssertTrue(observation.detail.contains("100% represents one core"))
+        XCTAssertTrue(observation.detail.contains("Share of total CPU capacity"))
         XCTAssertTrue(observation.detail.contains("does not establish the cause"))
     }
 

@@ -298,6 +298,9 @@ final class SystemSampler: @unchecked Sendable {
         var results: [ProcessStat] = []
         results.reserveCapacity(min(pidCount, 256))
         let myPid = getpid()
+        // Per-process CPU is reported as a share of the whole machine (all logical
+        // cores = 100%), matching the overall CPU gauge, rather than one core = 100%.
+        let coreCount = Double(max(1, ProcessInfo.processInfo.activeProcessorCount))
 
         for i in 0..<pidCount {
             let pid = pids[i]
@@ -325,7 +328,7 @@ final class SystemSampler: @unchecked Sendable {
                     let dUser = currentUser > prev.user ? currentUser - prev.user : 0
                     let dSystem = currentSystem > prev.system ? currentSystem - prev.system : 0
                     let totalNs = Self.machTicksToNanoseconds(dUser + dSystem)
-                    cpuPercent = (totalNs / (dt * 1_000_000_000)) * 100
+                    cpuPercent = (totalNs / (dt * 1_000_000_000)) * 100 / coreCount
                 }
             }
             prevProcessCPU[pid] = (user: currentUser, system: currentSystem, timestamp: now)

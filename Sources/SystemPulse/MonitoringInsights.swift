@@ -181,7 +181,7 @@ enum InsightEngine {
         return MonitoringInsight(
             id: "cpu-consumer", title: "Recent top CPU consumer",
             detail: "\(name): \(number(cpu))% CPU, sampled \(number(age)) seconds ago (freshness ≤15 seconds). "
-                + "100% represents one core; multicore values can exceed 100%. "
+                + "Share of total CPU capacity; 100% means every core is fully busy. "
                 + "This snapshot does not establish the cause of whole-machine CPU activity. Review CPU details.",
             metric: .cpu)
     }

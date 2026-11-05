@@ -9,7 +9,7 @@ struct ProcessStat: Identifiable, Sendable, Hashable {
     let executablePath: String
     let bundlePath: String?
     let bundleIdentifier: String?
-    let cpu: Double  // real-time percentage (0-100 per core * n)
+    let cpu: Double  // real-time share of total CPU capacity (0-100, all cores = 100)
     let memory: UInt64  // resident bytes
     let threadCount: Int
     let iconKey: String  // cache key for icon lookup
