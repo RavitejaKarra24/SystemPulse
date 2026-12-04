@@ -16,9 +16,10 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO_PLIST")" =
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$INFO_PLIST")" = "AppIcon"
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
-test -x "$INSTALLED_APP/Contents/MacOS/SystemPulse"
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INSTALLED_APP/Contents/Info.plist")" = "local.systempulse.monitor"
-codesign --verify --deep --strict --verbose=2 "$INSTALLED_APP"
-
 echo "App bundle validation passed."
-echo "Installed copy verified at $INSTALLED_APP"
+if [[ "${SKIP_LOCAL_INSTALL:-}" != "1" ]]; then
+  test -x "$INSTALLED_APP/Contents/MacOS/SystemPulse"
+  test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INSTALLED_APP/Contents/Info.plist")" = "local.systempulse.monitor"
+  codesign --verify --deep --strict --verbose=2 "$INSTALLED_APP"
+  echo "Installed copy verified at $INSTALLED_APP"
+fi

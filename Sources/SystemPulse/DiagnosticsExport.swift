@@ -174,10 +174,15 @@ enum DiagnosticsExport {
         }
         let timestamp = try utcTimestamp(snapshot.capturedAt)
         let measurements = try snapshotMeasurements(snapshot)
-        for row in snapshot.history ?? [] {
-            _ = try utcTimestamp(row.timestamp)
-            guard row.unit == row.metric.unit else { throw DiagnosticExportError.invalidHistoryUnit }
-            guard row.value.isFinite else { throw DiagnosticExportError.nonfiniteValue(row.metric.rawValue) }
+        var formattedHistory: [(timestamp: String, row: DiagnosticHistoryRow)] = []
+        if let history = snapshot.history {
+            formattedHistory.reserveCapacity(history.count)
+            for row in history {
+                let rowTime = try utcTimestamp(row.timestamp)
+                guard row.unit == row.metric.unit else { throw DiagnosticExportError.invalidHistoryUnit }
+                guard row.value.isFinite else { throw DiagnosticExportError.nonfiniteValue(row.metric.rawValue) }
+                formattedHistory.append((rowTime, row))
+            }
         }
         switch format {
         case .json:
@@ -196,9 +201,9 @@ enum DiagnosticsExport {
                 guard let unit = snapshot.units[metric] else { throw DiagnosticExportError.invalidSchema }
                 rows.append([timestamp, metric, unit.rawValue, value, "snapshot"])
             }
-            for row in snapshot.history ?? [] {
+            for item in formattedHistory {
                 rows.append([
-                    try utcTimestamp(row.timestamp), row.metric.rawValue, row.unit.rawValue, String(row.value),
+                    item.timestamp, item.row.metric.rawValue, item.row.unit.rawValue, String(item.row.value),
                     "history",
                 ])
             }
@@ -226,16 +231,16 @@ enum DiagnosticsExport {
         return true
     }
 
+    private static let utcFormatStyle = Date.ISO8601FormatStyle(
+        includingFractionalSeconds: true, timeZone: TimeZone(secondsFromGMT: 0) ?? .gmt)
+
     private static func utcTimestamp(_ date: Date) throws -> String {
         // Restrict to four-digit ISO8601 years before invoking Foundation's formatter.
         guard date.timeIntervalSince1970.isFinite,
             date.timeIntervalSince1970 >= -62_135_596_800,
             date.timeIntervalSince1970 < 253_402_300_800
         else { throw DiagnosticExportError.invalidTimestamp }
-        let formatter = ISO8601DateFormatter()
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: date)
+        return utcFormatStyle.format(date)
     }
 
     private static func csvField(_ field: String) -> String {

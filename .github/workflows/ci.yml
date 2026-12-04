@@ -12,6 +12,10 @@ jobs:
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
+      - name: Run unit, safety, parity, and strict concurrency checks
+        run: make check
+      - name: Run formatting and script lint checks
+        run: make lint
       - name: Build, install to ~/Applications, and validate the app bundle
         run: make test
       - name: Inspect the packaged signature

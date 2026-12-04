@@ -1,6 +1,6 @@
 APP_NAME := SystemPulse
 APP_DIR := dist/$(APP_NAME).app
-MODULE_CACHE := /private/tmp/systempulse-swift-module-cache
+MODULE_CACHE := $(or $(TMPDIR),/tmp)/systempulse-swift-module-cache-$(shell id -u)
 PERFORMANCE_OUTPUT_DIR ?= /tmp
 
 .PHONY: run build test unit-test install-safety-test artifact-parity-test check lint format measure-performance bundle zip verify-zip verify-parity install clean
@@ -27,13 +27,15 @@ artifact-parity-test:
 	python3 scripts/test-artifact-parity.py
 
 check: unit-test install-safety-test artifact-parity-test
-	SWIFT_MODULE_CACHE_PATH=$(MODULE_CACHE) swift build -Xswiftc -warnings-as-errors
+	SWIFT_MODULE_CACHE_PATH=$(MODULE_CACHE) swift build -Xswiftc -warnings-as-errors -Xswiftc -strict-concurrency=complete
 
 # Standard Swift formatter ships with recent Xcode/Command Line Tools.
 lint:
 	xcrun swift-format lint --strict --recursive Sources Tests
 	xcrun swift-format lint --strict scripts/measure-running-app.swift
-	bash -n scripts/measure-running-app.sh scripts/measure-performance.sh scripts/verify-committed-zip.sh
+	bash -n install.sh scripts/*.sh
+	python3 -B -c "import glob, pathlib; [compile(pathlib.Path(p).read_text(encoding='utf-8'), p, 'exec') for p in sorted(glob.glob('scripts/*.py'))]"
+	CLANG_MODULE_CACHE_PATH=$(MODULE_CACHE) xcrun swiftc -typecheck -warnings-as-errors -module-cache-path $(MODULE_CACHE) scripts/measure-running-app.swift
 
 format:
 	xcrun swift-format format --in-place --recursive Sources Tests

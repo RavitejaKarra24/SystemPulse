@@ -140,7 +140,11 @@ final class PerformanceProbeTests: XCTestCase {
         let system = delta(start.systemNanoseconds.value, end.systemNanoseconds.value)
         let cpuNanoseconds = sum(user, system)
         // A zero package counter may mean unsupported hardware accounting, not zero wakeups.
-        let idle = delta(start.packageIdleWakeups.value, end.packageIdleWakeups.value)
+        // Any unavailable intermediate sample makes the wakeup summary unavailable.
+        let idle: UInt64? =
+            samples.allSatisfy { $0.packageIdleWakeups.value != nil }
+            ? delta(start.packageIdleWakeups.value, end.packageIdleWakeups.value)
+            : nil
         let footprints = samples.compactMap { $0.physicalFootprintBytes.value }
         let report = Report(
             scenario: scenario.rawValue, startedAt: startedAt, endedAt: Date(), pid: getpid(),
@@ -167,13 +171,14 @@ final class PerformanceProbeTests: XCTestCase {
             summary: Summary(
                 userCPUNanoseconds: Nullable(user), systemCPUNanoseconds: Nullable(system),
                 totalCPUNanoseconds: Nullable(cpuNanoseconds),
-                cpuPercentOneCore: Nullable(cpuNanoseconds.map { Double($0) / 1_000_000_000 / elapsed * 100 }),
+                cpuPercentOneCore: Nullable(
+                    elapsed > 0 ? cpuNanoseconds.map { Double($0) / 1_000_000_000 / elapsed * 100 } : nil),
                 physicalFootprintStartBytes: start.physicalFootprintBytes,
                 physicalFootprintEndBytes: end.physicalFootprintBytes,
                 physicalFootprintMinBytes: Nullable(footprints.min()),
                 physicalFootprintMaxBytes: Nullable(footprints.max()),
                 packageIdleWakeupsDelta: Nullable(idle),
-                packageIdleWakeupsPerSecond: Nullable(idle.map { Double($0) / elapsed })),
+                packageIdleWakeupsPerSecond: Nullable(elapsed > 0 ? idle.map { Double($0) / elapsed } : nil)),
             samples: samples,
             caveats: [
                 "Release SwiftPM XCTest process; includes AppKit, test runtime, probe sampling and renderer overhead, not the packaged app.",

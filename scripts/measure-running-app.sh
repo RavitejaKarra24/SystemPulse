@@ -62,11 +62,11 @@ WARMUP=$((10#$WARMUP))
 [[ "$OUTPUT_DIR" != *$'\n'* && "$OUTPUT_DIR" != *$'\r'* ]] || fail 'Output path cannot contain newlines'
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
 [[ "$OUTPUT_DIR" != "$ROOT_DIR" && "$OUTPUT_DIR" != "$ROOT_DIR/"* ]] || fail 'Reports must be outside the repository'
+[[ "$OUTPUT_DIR" != / ]] || fail 'Cannot write reports at filesystem root'
 case "$OUTPUT_DIR/" in
-    /|/System/*|/Library/*|/usr/*|/bin/*|/sbin/*|/dev/*|/private/etc/*|/private/var/db/*)
+    /System/*|/Library/*|/usr/*|/bin/*|/sbin/*|/dev/*|/private/etc/*|/private/var/db/*)
         fail 'Choose a non-system output directory' ;;
 esac
-[[ "$OUTPUT_DIR" != / ]] || fail 'Cannot write reports at filesystem root'
 command -v xcrun >/dev/null || fail 'Xcode/Command Line Tools are required'
 # Inherit DEVELOPER_DIR, SDKROOT and TOOLCHAINS; never select or modify Xcode globally.
 SWIFTC="$(xcrun --find swiftc)" || fail 'Swift compiler not found in the inherited toolchain'

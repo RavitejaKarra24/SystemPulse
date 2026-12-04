@@ -2,6 +2,25 @@ import AppKit
 import Foundation
 import Observation
 
+/// Sendable wrapper so `MonitorStore.deinit` can invalidate the polling timer under Swift 6 concurrency.
+private final class PollingTimerHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var timer: Timer?
+
+    func replace(with newTimer: Timer?) {
+        let previous = lock.withLock { () -> Timer? in
+            let old = timer
+            timer = newTimer
+            return old
+        }
+        previous?.invalidate()
+    }
+
+    func invalidate() {
+        replace(with: nil)
+    }
+}
+
 /// Central observable data store that periodically samples system metrics.
 @Observable
 @MainActor
@@ -30,12 +49,14 @@ final class MonitorStore {
     private(set) var latestProcessSampleAt: Date?
     /// Permission is refreshed by the app lifecycle, never requested by sampling.
     private(set) var notificationAuthorizationRevision: UInt64 = 0
+    @ObservationIgnored private var notificationAuthorizedAt: Date = .now
     var notificationDeliveryAllowed = false {
         didSet {
             // Revocation/reauthorization between telemetry passes starts fresh
             // evidence, even when the final permission state is unchanged.
             if notificationDeliveryAllowed != oldValue {
                 notificationAuthorizationRevision &+= 1
+                notificationAuthorizedAt = .now
                 alertEngine = AlertCoordinator()
             }
         }
@@ -156,7 +177,11 @@ final class MonitorStore {
     var isPanelVisible = false {
         didSet {
             guard isPanelVisible, isPanelVisible != oldValue else { return }
-            sample()
+            if isSampling {
+                detailRefreshPending = true
+            } else {
+                sample()
+            }
             refreshVolumes()
         }
     }
@@ -167,21 +192,24 @@ final class MonitorStore {
     /// A manual driver keeps active-lifecycle tests entirely synthetic, including
     /// wake/restart paths. Production always uses the default automatic driver.
     private let automaticallySchedulesPolling: Bool
-    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private let timerHandle = PollingTimerHandle()
     private var isSampling = false
+    private var detailRefreshPending = false
     private var networkCounters = CounterRateTracker()
+    var hasMeasuredNetworkInterval: Bool { networkCounters.hasMeasuredInterval }
     private var interfaceTracker = NetworkInterfaceTracker()
-    private var lastVolumeRefresh: Date?
+    @ObservationIgnored private var lastVolumeRefreshUptime: TimeInterval?
     private var isRefreshingVolumes = false
     private var volumeRefreshPending = false
     private var diskIOCounters = CounterRateTracker()
+    var hasMeasuredDiskIOInterval: Bool { diskIOCounters.hasMeasuredInterval }
     private var pollingLifecycle: PollingLifecycle
     private var pollingEnabled: Bool { pollingLifecycle.isRunning }
     private var resetCPUBaseline = false
     private var resetProcessBaseline = false
     var pollingState: PollingLifecycle.State { pollingLifecycle.state }
     private let processActions: ProcessActions
-    private let trashItem: (DiskItem) -> Bool
+    private let customTrashItem: ((DiskItem) -> Bool)?
     private let cleanupTrashClient: CleanupTrashClient
     private let cleanupEligibility: (DiskItem) -> Bool
     typealias ScanRunner = @Sendable (@escaping @Sendable (DiskScanner.ScanUpdate) -> Void) -> Void
@@ -191,15 +219,18 @@ final class MonitorStore {
     @ObservationIgnored private var diskScanTask: Task<Void, Never>?
     @ObservationIgnored private var diskScanObservationTask: Task<Void, Never>?
     private var diskScanGeneration: UInt64 = 0
-    private var lastPowerSample: Date?
-    private var lastProcessRefresh: Date?
+    @ObservationIgnored private var lastPowerSampleUptime: TimeInterval?
+    @ObservationIgnored private var lastProcessRefresh: Date?
+    @ObservationIgnored private var lastProcessRefreshUptime: TimeInterval?
     private var isRefreshingProcesses = false
     @ObservationIgnored private var processRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var toastClearTask: Task<Void, Never>?
+    private let toastDismissDuration: TimeInterval
     private let preferences: Preferences
     private var alertEngine = AlertCoordinator()
     private let alertSink: (@MainActor (AlertEvent) -> Void)?
-    private var lastHomeDiskAttempt: Date?
+    @ObservationIgnored private var lastHomeDiskAttemptUptime: TimeInterval?
+    @ObservationIgnored private var lastClockCheck: (wall: Date, uptime: TimeInterval)?
     private var pollingRefreshRate: Preferences.RefreshRate?
 
     /// Battery and adapter state moves far slower than the refresh rate.
@@ -213,7 +244,7 @@ final class MonitorStore {
     init(
         usageRecorder: CPUUsageRecorder? = nil,
         startPolling: Bool = true, processActions: ProcessActions? = nil,
-        trashItem: @escaping (DiskItem) -> Bool = { DiskScanner.delete(item: $0) },
+        trashItem: ((DiskItem) -> Bool)? = nil,
         preferences: Preferences? = nil,
         alertSink: (@MainActor (AlertEvent) -> Void)? = nil,
         scanRunner: @escaping ScanRunner = { DiskScanner.scan(onUpdate: $0) },
@@ -221,7 +252,8 @@ final class MonitorStore {
         cleanupTrashClient: CleanupTrashClient = .live,
         cleanupEligibility: @escaping (DiskItem) -> Bool = { DiskScanner.canDelete($0) },
         automaticallySchedulesPolling: Bool = true,
-        processSampler: (@Sendable (Bool) -> [ProcessGroup])? = nil
+        processSampler: (@Sendable (Bool) -> [ProcessGroup])? = nil,
+        toastDismissDuration: TimeInterval = 2.2
     ) {
         self.usageRecorder = usageRecorder
         pollingLifecycle = PollingLifecycle(enabled: startPolling)
@@ -231,16 +263,17 @@ final class MonitorStore {
         self.preferences = preferences ?? .shared
         self.alertSink = alertSink
         self.processActions = processActions ?? .live
-        self.trashItem = trashItem
+        self.customTrashItem = trashItem
         self.cleanupTrashClient = cleanupTrashClient
         self.cleanupEligibility = cleanupEligibility
         self.scanRunner = scanRunner
         self.folderScanRunner = folderScanRunner
+        self.toastDismissDuration = max(0.01, toastDismissDuration)
         if startPolling { self.startPolling() }
     }
 
     deinit {
-        timer?.invalidate()
+        timerHandle.invalidate()
         toastClearTask?.cancel()
         diskScanTask?.cancel()
         diskScanObservationTask?.cancel()
@@ -256,8 +289,8 @@ final class MonitorStore {
         stopCleanup()
         cleanupReview = nil
         singleItemTrashReview = nil
-        timer?.invalidate()
-        timer = nil
+        timerHandle.invalidate()
+        detailRefreshPending = false
         invalidateCurrentReadings()
         resetCPUBaseline = true
         resetProcessBaseline = true
@@ -275,10 +308,13 @@ final class MonitorStore {
 
     func resumePolling() {
         guard pollingLifecycle.resume() else { return }
-        lastPowerSample = nil
-        lastHomeDiskAttempt = nil
+        lastPowerSampleUptime = nil
+        lastHomeDiskAttemptUptime = nil
         lastProcessRefresh = nil
-        lastVolumeRefresh = nil
+        lastProcessRefreshUptime = nil
+        lastVolumeRefreshUptime = nil
+        lastClockCheck = nil
+        notificationAuthorizedAt = .now
         startPolling()
         if isPanelVisible { refreshVolumes() }
     }
@@ -294,8 +330,8 @@ final class MonitorStore {
         isChoosingScanFolder = false
         folderSelectionRevision &+= 1
         cancelDiskScan()
-        timer?.invalidate()
-        timer = nil
+        timerHandle.invalidate()
+        detailRefreshPending = false
         toastClearTask?.cancel()
         toastClearTask = nil
         volumeRefreshPending = false
@@ -315,8 +351,34 @@ final class MonitorStore {
         latestProcessSampleAt = nil
     }
 
+    /// Detects a backward system wall-clock correction (monotonic uptime advanced
+    /// while wall clock stepped backward) and rebases timelines so charts never freeze.
+    func handleClockRollbackIfNeeded(
+        wallClock: Date = .now, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) {
+        if let previous = lastClockCheck, uptime >= previous.uptime,
+            wallClock.timeIntervalSince(previous.wall) < -2.0
+        {
+            cpuTimeline.reset()
+            memoryTimeline.reset()
+            downloadTimeline.reset()
+            uploadTimeline.reset()
+            diskReadTimeline.reset()
+            diskWriteTimeline.reset()
+            powerDrawTimeline.reset()
+            selectedDownloadTimeline.reset()
+            selectedUploadTimeline.reset()
+            networkCounters.resetBaseline()
+            diskIOCounters.resetBaseline()
+            interfaceTracker.resetBaselines()
+            lastProcessRefresh = nil
+            alertEngine.interrupt()
+        }
+        lastClockCheck = (wallClock, uptime)
+    }
+
     func restartPolling() {
-        timer?.invalidate()
+        timerHandle.invalidate()
         if pollingEnabled { startPolling() }
     }
 
@@ -337,18 +399,20 @@ final class MonitorStore {
             }
         }
         RunLoop.main.add(t, forMode: .common)
-        timer = t
+        timerHandle.replace(with: t)
     }
 
     /// A single in-flight pass keeps Mach counters ordered and avoids piling up
     /// work when an IOKit or filesystem query takes longer than the refresh rate.
     private func sample() {
         guard automaticallySchedulesPolling, pollingEnabled, !isSampling else { return }
+        handleClockRollbackIfNeeded()
         isSampling = true
         let generation = pollingLifecycle.generation
         let resetCPU = resetCPUBaseline
         resetCPUBaseline = false
         let includeDetail = isPanelVisible
+        let uptime = ProcessInfo.processInfo.systemUptime
         let needsDiskAlert =
             preferences.alertsEnabled && notificationDeliveryAllowed
             && preferences.alertRules.contains { $0.kind == .diskAvailable && $0.enabled }
@@ -359,10 +423,11 @@ final class MonitorStore {
         let diskInterval: TimeInterval = needsDiskAlert ? 5 : 10
         let includeDisk =
             includeDetail
-            || (needsHomeDisk && (lastHomeDiskAttempt.map { Date().timeIntervalSince($0) >= diskInterval } ?? true))
-        if includeDisk { lastHomeDiskAttempt = .now }
-        let includePower = lastPowerSample.map { Date().timeIntervalSince($0) >= Self.powerSampleInterval } ?? true
-        if includePower { lastPowerSample = Date() }
+            || (needsHomeDisk
+                && (lastHomeDiskAttemptUptime.map { uptime - $0 >= diskInterval } ?? true))
+        if includeDisk { lastHomeDiskAttemptUptime = uptime }
+        let includePower = lastPowerSampleUptime.map { uptime - $0 >= Self.powerSampleInterval } ?? true
+        if includePower { lastPowerSampleUptime = uptime }
         Task.detached(priority: .utility) { [sampler, weak self] in
             let cpu = sampler.cpuSample(resetBaseline: resetCPU)
             let cpuAt = Date()
@@ -381,10 +446,17 @@ final class MonitorStore {
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.isSampling = false
-                guard self.pollingLifecycle.accepts(generation) else { return }
+                guard self.pollingLifecycle.accepts(generation) else {
+                    self.detailRefreshPending = false
+                    return
+                }
                 self.applySample(
                     cpu: cpu, memory: memory, io: io,
                     power: power, net: net, disk: disk, info: info, thermal: thermal, observationTimes: times)
+                if self.detailRefreshPending {
+                    self.detailRefreshPending = false
+                    if self.isPanelVisible { self.sample() }
+                }
             }
         }
     }
@@ -447,7 +519,7 @@ final class MonitorStore {
         }
         // Evaluate against delivery-time wall clock, not a stale acquisition
         // timestamp: blocked I/O or sleep must not warn immediately on resume.
-        evaluateAlerts(at: evaluatedAt ?? Date())
+        evaluateAlerts(at: evaluatedAt ?? Date(), useLiveActivationDates: evaluatedAt == nil)
         if isPanelVisible { refreshVolumesIfDue() }
     }
 
@@ -465,10 +537,22 @@ final class MonitorStore {
             isPanelVisible
             ? preferences.refreshRate.rawValue * 2
             : Self.hiddenProcessInterval
-        let due = lastProcessRefresh.map { timestamp.timeIntervalSince($0) >= interval } ?? true
+        let due: Bool
+        if let lastProcessRefresh {
+            let wallDelta = timestamp.timeIntervalSince(lastProcessRefresh)
+            // If wall clock stepped backward, fall back to monotonic uptime so polling never stalls.
+            if wallDelta < 0, let lastUptime = lastProcessRefreshUptime {
+                due = (ProcessInfo.processInfo.systemUptime - lastUptime) >= interval
+            } else {
+                due = wallDelta >= interval
+            }
+        } else {
+            due = true
+        }
         guard due else { return }
 
         lastProcessRefresh = timestamp
+        lastProcessRefreshUptime = ProcessInfo.processInfo.systemUptime
         isRefreshingProcesses = true
         let generation = pollingLifecycle.generation
         let resetProcesses = resetProcessBaseline
@@ -496,10 +580,15 @@ final class MonitorStore {
     func applyProcesses(_ groups: [ProcessGroup], at timestamp: Date = .now) {
         // Each pass covers the time since the previous accepted pass. After sleep or a
         // restart there is no previous pass, so the zero-baseline pass is not logged.
-        if let usageRecorder, let previous = latestProcessSampleAt {
+        // Only record when the user enabled on-disk CPU history and enumeration returned live groups.
+        if let usageRecorder, preferences.recordCPUHistory, !groups.isEmpty,
+            let previous = latestProcessSampleAt
+        {
+            let thermalKnown = isThermalFresh(at: timestamp)
             usageRecorder.record(
                 groups, interval: timestamp.timeIntervalSince(previous), at: timestamp,
-                isWarm: isThermallyWarm(at: timestamp))
+                isWarm: thermalKnown && isThermallyWarm(at: timestamp),
+                thermalKnown: thermalKnown)
         }
         latestProcessSampleAt = timestamp
         processGroups = groups
@@ -509,7 +598,7 @@ final class MonitorStore {
     }
 
     func applyNetwork(_ net: NetworkSnapshot) {
-        networkCounters.apply(
+        let measured = networkCounters.apply(
             net.interfaceCounters ?? ["aggregate": ByteCounters(first: net.bytesIn, second: net.bytesOut)],
             at: net.timestamp)
         netInRate = networkCounters.firstRate
@@ -521,20 +610,27 @@ final class MonitorStore {
         appendHistory(&netOutHistory, value: netOutRate)
         netInPeak = max(netInPeak, netInRate)
         netOutPeak = max(netOutPeak, netOutRate)
-        if net.interfaces?.isEmpty != true {
+        if measured, net.interfaces?.isEmpty != true {
             downloadTimeline.record(netInRate, at: net.timestamp)
             uploadTimeline.record(netOutRate, at: net.timestamp)
         }
         if let interfaces = net.interfaces {
             interfaceTracker.apply(interfaces, at: net.timestamp)
             networkInterfaces = interfaceTracker.interfaces
-            recordSelectedNetwork(at: net.timestamp)
+            recordSelectedNetwork(at: net.timestamp, measured: measured)
         }
     }
 
     func applyDiskIO(_ io: DiskIOSnapshot) {
-        diskIOCounters.apply(
-            ["aggregate": ByteCounters(first: io.bytesRead, second: io.bytesWritten)], at: io.timestamp)
+        guard io.isAvailable else {
+            diskIOCounters.resetBaseline()
+            diskReadRate = 0
+            diskWriteRate = 0
+            return
+        }
+        let counters =
+            io.driverCounters ?? ["aggregate": ByteCounters(first: io.bytesRead, second: io.bytesWritten)]
+        let measured = diskIOCounters.apply(counters, at: io.timestamp)
         diskReadRate = diskIOCounters.firstRate
         diskWriteRate = diskIOCounters.secondRate
         sessionBytesRead = diskIOCounters.firstTotal
@@ -543,8 +639,10 @@ final class MonitorStore {
         appendHistory(&diskWriteHistory, value: diskWriteRate)
         diskReadPeak = max(diskReadPeak, diskReadRate)
         diskWritePeak = max(diskWritePeak, diskWriteRate)
-        diskReadTimeline.record(diskReadRate, at: io.timestamp)
-        diskWriteTimeline.record(diskWriteRate, at: io.timestamp)
+        if measured {
+            diskReadTimeline.record(diskReadRate, at: io.timestamp)
+            diskWriteTimeline.record(diskWriteRate, at: io.timestamp)
+        }
     }
 
     func applyPower(_ power: PowerInfo, at timestamp: Date = .now) {
@@ -567,11 +665,20 @@ final class MonitorStore {
         }
     }
 
-    private func evaluateAlerts(at timestamp: Date) {
+    private func evaluateAlerts(at timestamp: Date, useLiveActivationDates: Bool = false) {
+        let activationDates: [AlertKind: Date]
+        if useLiveActivationDates && abs(timestamp.timeIntervalSinceNow) < 60 {
+            activationDates = preferences.alertRuleActivationDates.mapValues { date in
+                min(timestamp, max(date, notificationAuthorizedAt))
+            }
+        } else {
+            activationDates = [:]
+        }
         let events = alertEngine.evaluate(
             sampledAlertMeasurements(at: timestamp), at: timestamp, rules: preferences.alertRules,
             enabled: preferences.alertsEnabled && notificationDeliveryAllowed && alertSink != nil,
-            configuration: preferences.alertConfigurationTokens)
+            configuration: preferences.alertConfigurationTokens,
+            ruleActivatedAt: activationDates)
         for event in events { alertSink?(event) }
     }
 
@@ -609,8 +716,8 @@ final class MonitorStore {
             .map(\.value).max() ?? 0
     }
 
-    private func recordSelectedNetwork(at timestamp: Date) {
-        guard selectedNetworkInterfaceID != nil, let reading = selectedNetworkInterface else { return }
+    private func recordSelectedNetwork(at timestamp: Date, measured: Bool) {
+        guard measured, selectedNetworkInterfaceID != nil, let reading = selectedNetworkInterface else { return }
         // A missing/disconnected interface is a gap, not an invented zero measurement.
         guard reading.isPresent, reading.isActive else { return }
         selectedDownloadTimeline.record(reading.inRate, at: timestamp)
@@ -629,10 +736,10 @@ final class MonitorStore {
             if force { volumeRefreshPending = true }
             return
         }
-        let now = Date()
-        guard force || lastVolumeRefresh.map({ now.timeIntervalSince($0) >= 10 }) ?? true else { return }
+        let uptime = ProcessInfo.processInfo.systemUptime
+        guard force || lastVolumeRefreshUptime.map({ uptime - $0 >= 10 }) ?? true else { return }
         isRefreshingVolumes = true
-        lastVolumeRefresh = now
+        lastVolumeRefreshUptime = uptime
         let generation = pollingLifecycle.generation
         Task.detached(priority: .utility) { [weak self] in
             let sampled = VolumeSampler.sample()
@@ -667,12 +774,19 @@ final class MonitorStore {
     // MARK: - Process Actions
 
     func quit(pid: pid_t, force: Bool) {
-        guard !processGroups.contains(where: { $0.isSystemGroup && $0.processes.contains(where: { $0.id == pid }) })
+        quit(identity: ProcessIdentity(pid: pid, startTime: nil), force: force)
+    }
+
+    func quit(identity: ProcessIdentity, force: Bool) {
+        guard
+            !processGroups.contains(where: {
+                $0.isSystemGroup && $0.processes.contains(where: { $0.id == identity.pid })
+            })
         else {
             showToast(ProcessActionError.protectedProcess.message, isError: true)
             return
         }
-        switch processActions.request(pid: pid, force: force) {
+        switch processActions.request(identity: identity, force: force) {
         case .success: showToast(force ? "Force quit requested" : "Quit requested")
         case .failure(let error): showToast(error.message, isError: true)
         }
@@ -687,15 +801,19 @@ final class MonitorStore {
             showToast(ProcessActionError.protectedProcess.message, isError: true)
             return
         }
-        let pids = Set(group.processes.map(\.id)).sorted()
-        guard !pids.isEmpty else {
+        var seen = Set<pid_t>()
+        let targets = group.processes
+            .sorted { $0.id < $1.id }
+            .filter { seen.insert($0.id).inserted }
+            .map(\.identity)
+        guard !targets.isEmpty else {
             showToast("No processes to quit", isError: true)
             return
         }
         var accepted = 0
         var failures: [ProcessActionError] = []
-        for pid in pids {
-            switch processActions.request(pid: pid, force: force) {
+        for target in targets {
+            switch processActions.request(identity: target, force: force) {
             case .success: accepted += 1
             case .failure(let error): failures.append(error)
             }
@@ -704,14 +822,14 @@ final class MonitorStore {
         if let failure = failures.first {
             showToast("\(action): \(accepted) requested, \(failures.count) failed · \(failure.message)", isError: true)
         } else {
-            showToast("\(action) requested for \(accepted) processes")
+            showToast("\(action) requested for \(accepted) process\(accepted == 1 ? "" : "es")")
         }
     }
 
     func revealProcess(_ group: ProcessGroup) {
-        if let path = group.processes.first?.bundlePath ?? group.processes.first?.executablePath {
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-        }
+        let candidate = group.representativeProcess ?? group.processes.first
+        guard let path = candidate?.bundlePath ?? candidate?.executablePath, !path.isEmpty else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
     func snapshotText(at timestamp: Date = .now) -> String {
@@ -719,12 +837,20 @@ final class MonitorStore {
             memoryTotal > 0
             ? "\(ByteFormatter.format(memoryUsed)) / \(ByteFormatter.format(memoryTotal)) · \(memoryBreakdown.pressure.rawValue) pressure estimate"
             : "Unavailable"
+        let networkDescription =
+            hasMeasuredNetworkInterval
+            ? "↓ \(ByteFormatter.formatRate(netInRate)) · ↑ \(ByteFormatter.formatRate(netOutRate))"
+            : "Unavailable — awaiting a measured interval"
+        let diskDescription =
+            diskTotal > 0
+            ? "\(ByteFormatter.formatStorage(diskFree)) available / \(ByteFormatter.formatStorage(diskTotal))"
+            : "Unavailable"
         return """
             SystemPulse · \(timestamp.formatted(date: .abbreviated, time: .standard))
             CPU: \(hasCPUReading ? String(format: "%.1f%%", cpuUsage) : "Unavailable — awaiting a measured interval")
             Memory: \(memoryDescription)
-            Network: ↓ \(ByteFormatter.formatRate(netInRate)) · ↑ \(ByteFormatter.formatRate(netOutRate))
-            Home volume: \(ByteFormatter.format(diskFree)) available / \(ByteFormatter.format(diskTotal))
+            Network: \(networkDescription)
+            Home volume: \(diskDescription)
             Power: \(power.stateLabel) · \(power.systemPowerWatts.map { String(format: "%.1f W", $0) } ?? "draw unavailable")
             Low Power Mode: \(power.lowPowerModeEnabled.map { $0 ? "enabled" : "disabled" } ?? "unavailable")
             """
@@ -740,6 +866,12 @@ final class MonitorStore {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(path, forType: .string)
         showToast("Path copied")
+    }
+
+    func copyPID(_ pid: pid_t) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("\(pid)", forType: .string)
+        showToast("PID copied")
     }
 
     func startDate(forPid pid: pid_t) -> Date? {
@@ -900,7 +1032,9 @@ final class MonitorStore {
     }
 
     func prepareDiskTrashReview(_ item: DiskItem) -> DiskTrashReview? {
-        guard !cleanupIsBlocked, item.safeToDelete, diskCategories.flatMap(\.items).contains(item) else {
+        guard !cleanupIsBlocked, item.safeToDelete, !item.isIncomplete,
+            diskCategories.flatMap(\.items).contains(item)
+        else {
             showToast(
                 "Cleanup unavailable · partial, selected-folder or protected results remain read-only", isError: true)
             return nil
@@ -912,7 +1046,7 @@ final class MonitorStore {
     }
 
     @discardableResult
-    func deleteDiskItem(_ review: DiskTrashReview) -> Bool {
+    func deleteDiskItem(_ review: DiskTrashReview, onComplete: (@MainActor (Bool) -> Void)? = nil) -> Bool {
         guard singleItemTrashReview == review, review.scanRevision == diskScanGeneration else {
             showToast("Cleanup confirmation expired · review the current scan", isError: true)
             return false
@@ -932,29 +1066,65 @@ final class MonitorStore {
             return false
         }
         // Do not trust a stale/caller-created item or expose unsafe data deletion.
-        guard item.safeToDelete,
+        guard item.safeToDelete, !item.isIncomplete,
             let scanned = diskCategories.flatMap(\.items).first(where: { $0 == item }),
-            scanned.safeToDelete
+            scanned.safeToDelete, !scanned.isIncomplete
         else {
             showToast("Protected data · review in Finder instead", isError: true)
             return false
         }
-        let ok = trashItem(scanned)
-        if ok {
-            removeTrashedItem(scanned)
-            cleanupQueue.removeAll { $0.id == scanned.id }
-            cleanupReview = nil
-            showToast("Moved to Trash · \(scanned.sizeFormatted)")
-        } else {
-            showToast("Could not delete item", isError: true)
+        // Synchronous test seam for injected non-Sendable test closures.
+        if let customTrashItem {
+            let ok = customTrashItem(scanned)
+            if ok {
+                removeTrashedItem(scanned)
+                cleanupQueue.removeAll { $0.id == scanned.id }
+                cleanupReview = nil
+                showToast("Moved to Trash · \(scanned.sizeFormatted)")
+            } else {
+                showToast("Could not delete item", isError: true)
+            }
+            onComplete?(ok)
+            return ok
         }
-        return ok
+        guard cleanupEligibility(scanned) else {
+            showToast("Location changed or is no longer eligible · scan again", isError: true)
+            onComplete?(false)
+            return false
+        }
+        // Production single-item Trash shares the off-main-actor worker and quit termination drain.
+        isPerformingCleanup = true
+        isStoppingCleanup = false
+        let client = cleanupTrashClient
+        cleanupTask = Task { @MainActor [self] in
+            let outcome = await Task.detached(priority: .userInitiated) { client.move(scanned) }.value
+            isPerformingCleanup = false
+            isStoppingCleanup = false
+            cleanupTask = nil
+            let succeeded = outcome == .movedToTrash
+            if succeeded {
+                removeTrashedItem(scanned)
+                cleanupQueue.removeAll { $0.id == scanned.id }
+                cleanupReview = nil
+                if pollingState != .stopped {
+                    showToast("Moved to Trash · \(scanned.sizeFormatted)")
+                }
+            } else if pollingState != .stopped {
+                if case .failed(let message) = outcome {
+                    showToast(message, isError: true)
+                } else {
+                    showToast("Could not delete item", isError: true)
+                }
+            }
+            onComplete?(succeeded)
+        }
+        return true
     }
 
     // MARK: - Reviewed Cleanup Queue
 
     func canQueueCleanupItem(_ item: DiskItem) -> Bool {
-        !cleanupIsBlocked && item.safeToDelete && item.isDirectory && item.id == item.path
+        !cleanupIsBlocked && item.safeToDelete && !item.isIncomplete && item.isDirectory && item.id == item.path
             && diskCategories.flatMap(\.items).contains(item) && cleanupEligibility(item)
     }
 
@@ -1096,8 +1266,9 @@ final class MonitorStore {
         // Failure feedback remains until dismissed or superseded by a failure;
         // a fleeting 2.2s status cannot be its only presentation.
         guard !isError, pollingState != .stopped, toast?.id == message.id else { return }
+        let duration = toastDismissDuration
         toastClearTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(2.2))
+            try? await Task.sleep(for: .seconds(duration))
             guard !Task.isCancelled else { return }
             if self?.toast?.id == message.id { self?.toast = nil }
         }

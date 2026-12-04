@@ -3,6 +3,22 @@ import Foundation
 
 // MARK: - Process
 
+/// Stable process incarnation: PID plus kernel start timestamp, preventing PID reuse collisions.
+struct ProcessIdentity: Equatable, Hashable, Sendable {
+    let pid: pid_t
+    let startTime: TimeInterval?
+
+    /// Two timestamps represent the same incarnation when both match within 1 ms.
+    func matches(_ other: ProcessIdentity) -> Bool {
+        guard pid == other.pid else { return false }
+        switch (startTime, other.startTime) {
+        case (let lhs?, let rhs?): return abs(lhs - rhs) < 0.001
+        case (nil, nil): return true
+        default: return false
+        }
+    }
+}
+
 struct ProcessStat: Identifiable, Sendable, Hashable {
     let id: pid_t
     let name: String
@@ -13,40 +29,85 @@ struct ProcessStat: Identifiable, Sendable, Hashable {
     let memory: UInt64  // resident bytes
     let threadCount: Int
     let iconKey: String  // cache key for icon lookup
+    let startTime: TimeInterval?
 
-    static func == (lhs: ProcessStat, rhs: ProcessStat) -> Bool { lhs.id == rhs.id }
-    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+    init(
+        id: pid_t,
+        name: String,
+        executablePath: String,
+        bundlePath: String?,
+        bundleIdentifier: String?,
+        cpu: Double,
+        memory: UInt64,
+        threadCount: Int,
+        iconKey: String,
+        startTime: TimeInterval? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.executablePath = executablePath
+        self.bundlePath = bundlePath
+        self.bundleIdentifier = bundleIdentifier
+        self.cpu = cpu
+        self.memory = memory
+        self.threadCount = threadCount
+        self.iconKey = iconKey
+        self.startTime = startTime
+    }
 
+    var identity: ProcessIdentity { ProcessIdentity(pid: id, startTime: startTime) }
+    var startDate: Date? { startTime.map { Date(timeIntervalSince1970: $0) } }
     var memoryMB: Double { Double(memory) / 1_048_576 }
     var memoryFormatted: String { ByteFormatter.format(memory) }
-    var cpuFormatted: String { String(format: "%.2f %%", cpu) }
+    var cpuFormatted: String { String(format: "%.2f%%", cpu) }
 }
 
 /// A group of processes rolled up under one app (or the synthetic "System" group).
-struct ProcessGroup: Identifiable, Sendable {
+struct ProcessGroup: Identifiable, Sendable, Equatable {
     let id: String
     let name: String
     let iconKey: String?
     let isSystemGroup: Bool
-    let processes: [ProcessStat]  // sorted desc by relevance; processes[0] is the representative
+    let processes: [ProcessStat]  // sorted desc by relevance; processes[0] is the current CPU leader
 
     var totalCPU: Double { processes.reduce(0) { $0 + $1.cpu } }
-    var totalMemory: UInt64 { processes.reduce(0) { $0 + $1.memory } }
+    var totalMemory: UInt64 {
+        processes.reduce(0) { total, proc in
+            let sum = total.addingReportingOverflow(proc.memory)
+            return sum.overflow ? .max : sum.partialValue
+        }
+    }
     var totalThreads: Int { processes.reduce(0) { $0 + $1.threadCount } }
     var extraCount: Int { max(0, processes.count - 1) }
     var main: ProcessStat? { processes.first }
+
+    /// Prefers the earliest-started process (typically the main app process) over a transient helper.
+    var representativeProcess: ProcessStat? {
+        processes.min { lhs, rhs in
+            switch (lhs.startTime, rhs.startTime) {
+            case (let l?, let r?) where l != r: return l < r
+            default: return lhs.id < rhs.id
+            }
+        } ?? processes.first
+    }
 }
 
 // MARK: - Disk
 
-struct DiskCategory: Identifiable, Sendable {
+/// Filesystem object identity (`st_dev`, `st_ino`) captured during scan and revalidated before Trash.
+struct FileIdentity: Equatable, Hashable, Sendable {
+    let device: UInt64
+    let inode: UInt64
+}
+
+struct DiskCategory: Identifiable, Sendable, Equatable {
     let id: String
     let name: String
     let icon: String
     var bytes: UInt64
     var items: [DiskItem]
 
-    var sizeFormatted: String { ByteFormatter.format(bytes) }
+    var sizeFormatted: String { ByteFormatter.formatStorage(bytes) }
 }
 
 struct DiskItem: Identifiable, Equatable, Sendable {
@@ -59,8 +120,36 @@ struct DiskItem: Identifiable, Equatable, Sendable {
     let categoryName: String
     let safeToDelete: Bool
     let safetyNote: String
+    let fileIdentity: FileIdentity?
+    let isIncomplete: Bool
 
-    var sizeFormatted: String { ByteFormatter.format(bytes) }
+    init(
+        id: String,
+        name: String,
+        path: String,
+        bytes: UInt64,
+        fileCount: Int,
+        isDirectory: Bool,
+        categoryName: String,
+        safeToDelete: Bool,
+        safetyNote: String,
+        fileIdentity: FileIdentity? = nil,
+        isIncomplete: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.bytes = bytes
+        self.fileCount = fileCount
+        self.isDirectory = isDirectory
+        self.categoryName = categoryName
+        self.safeToDelete = safeToDelete
+        self.safetyNote = safetyNote
+        self.fileIdentity = fileIdentity
+        self.isIncomplete = isIncomplete
+    }
+
+    var sizeFormatted: String { ByteFormatter.formatStorage(bytes) }
 }
 
 // MARK: - Network
@@ -101,16 +190,25 @@ struct MemoryBreakdown: Sendable {
         self.swapUsed = swapUsed
     }
 
-    var used: UInt64 { app + wired + compressed }
+    var hasReading: Bool { total > 0 }
+
+    var used: UInt64 {
+        let first = app.addingReportingOverflow(wired)
+        let partial = first.overflow ? .max : first.partialValue
+        let second = partial.addingReportingOverflow(compressed)
+        return second.overflow ? .max : second.partialValue
+    }
+
     var usedPercent: Double {
-        total > 0 ? Double(used) / Double(total) * 100 : 0
+        total > 0 ? min(100, Double(used) / Double(total) * 100) : 0
     }
 
     /// Rough memory pressure signal derived from free+cached headroom.
+    /// Returns `.normal` when `total == 0` (no reading yet) so startup never flashes Critical.
     var pressure: MemoryPressure {
-        let reclaimable = Double(free + cached)
-        let totalD = Double(max(total, 1))
-        let headroom = reclaimable / totalD
+        guard total > 0 else { return .normal }
+        let reclaimable = Double(free) + Double(cached)
+        let headroom = reclaimable / Double(total)
         if headroom < 0.08 { return .critical }
         if headroom < 0.18 { return .warning }
         return .normal
@@ -121,14 +219,6 @@ enum MemoryPressure: String, Sendable {
     case normal = "Normal"
     case warning = "Elevated"
     case critical = "Critical"
-
-    var colorName: String {
-        switch self {
-        case .normal: return "green"
-        case .warning: return "orange"
-        case .critical: return "red"
-        }
-    }
 }
 
 // MARK: - Power
@@ -213,15 +303,6 @@ struct SystemInfo: Sendable {
     var coreCount: Int = ProcessInfo.processInfo.activeProcessorCount
 }
 
-// MARK: - History
-
-/// A single point in one of the rolling history graphs.
-struct HistoryPoint: Identifiable, Sendable {
-    let id = UUID()
-    let value: Double
-    let date: Date
-}
-
 // MARK: - Toast
 
 struct ToastMessage: Identifiable, Equatable {
@@ -235,36 +316,67 @@ struct ToastMessage: Identifiable, Equatable {
 // MARK: - Byte Formatter
 
 enum ByteFormatter {
+    /// Binary (base-1024) formatting for RAM and network/disk byte totals.
     static func format(_ bytes: UInt64) -> String {
-        let gb = Double(bytes) / 1_073_741_824
-        if gb >= 100 {
-            return String(format: "%.0f GB", gb)
+        formatBinary(bytes, units: ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"])
+    }
+
+    /// Decimal (base-1000) formatting for storage capacity and file sizes, matching macOS Finder & Settings.
+    static func formatStorage(_ bytes: UInt64) -> String {
+        formatDecimal(bytes, units: ["B", "KB", "MB", "GB", "TB", "PB", "EB"])
+    }
+
+    /// Safe Double-to-byte formatting for chart formatters; never traps on NaN, infinity, or overflow.
+    static func formatBytes(_ value: Double) -> String {
+        guard value.isFinite, value >= 0 else { return "—" }
+        if value >= Double(UInt64.max) { return format(.max) }
+        return format(UInt64(value))
+    }
+
+    private static func formatBinary(_ bytes: UInt64, units: [String]) -> String {
+        if bytes < 1024 { return "\(bytes) \(units[0])" }
+        var scaled = Double(bytes)
+        var unit = 0
+        while scaled >= 1024, unit < units.count - 1 {
+            scaled /= 1024
+            unit += 1
         }
-        if gb >= 1.0 {
-            return String(format: "%.2f GB", gb)
+        return formatScaled(scaled, unit: units[unit], integerThreshold: 100)
+    }
+
+    private static func formatDecimal(_ bytes: UInt64, units: [String]) -> String {
+        if bytes < 1000 { return "\(bytes) \(units[0])" }
+        var scaled = Double(bytes)
+        var unit = 0
+        while scaled >= 1000, unit < units.count - 1 {
+            scaled /= 1000
+            unit += 1
         }
-        let mb = Double(bytes) / 1_048_576
-        if mb >= 1.0 {
-            return String(format: "%.1f MB", mb)
-        }
-        let kb = Double(bytes) / 1024
-        return String(format: "%.0f KB", kb)
+        return formatScaled(scaled, unit: units[unit], integerThreshold: 100)
+    }
+
+    private static func formatScaled(_ value: Double, unit: String, integerThreshold: Double) -> String {
+        if value >= integerThreshold { return String(format: "%.0f %@", value, unit) }
+        if value >= 10 { return String(format: "%.1f %@", value, unit) }
+        return String(format: "%.2f %@", value, unit)
     }
 
     static func formatRate(_ bytesPerSec: Double) -> String {
+        guard bytesPerSec.isFinite, bytesPerSec >= 0 else { return "0 B/s" }
         if bytesPerSec >= 1_073_741_824 {
-            return String(format: "%.1f GB/s", bytesPerSec / 1_073_741_824)
+            return String(format: "%.1f GiB/s", bytesPerSec / 1_073_741_824)
         } else if bytesPerSec >= 1_048_576 {
-            return String(format: "%.1f MB/s", bytesPerSec / 1_048_576)
+            return String(format: "%.1f MiB/s", bytesPerSec / 1_048_576)
         } else if bytesPerSec >= 1024 {
-            return String(format: "%.1f KB/s", bytesPerSec / 1024)
+            return String(format: "%.1f KiB/s", bytesPerSec / 1024)
         } else {
-            return String(format: "%.0f B/s", max(0, bytesPerSec))
+            return String(format: "%.0f B/s", bytesPerSec)
         }
     }
 
     static func formatUptime(_ interval: TimeInterval) -> String {
-        let total = Int(max(0, interval))
+        guard interval.isFinite, interval > 0, interval < Double(Int.max) else { return "0m" }
+        let total = Int(interval)
         let days = total / 86_400
         let hours = (total % 86_400) / 3_600
         let minutes = (total % 3_600) / 60

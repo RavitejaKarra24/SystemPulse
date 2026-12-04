@@ -55,16 +55,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.title = "SystemPulse Settings"
         window.isReleasedWhenClosed = false
+        let hosting = NSHostingController(
+            rootView: SettingsView(preferences: preferences, notifications: notifications))
+        // Keep window geometry owned by the controller and user resizing, not SwiftUI intrinsic sizing.
+        hosting.sizingOptions = []
+        window.contentViewController = hosting
         window.minSize = NSSize(width: 660, height: 480)
+        window.setContentSize(NSSize(width: 760, height: 620))
         window.center()
-        // Restore after centering: don't overwrite the user's position on each opening.
+        // Restore after attaching hosting & constraints so AppKit does not overwrite the saved frame.
         if let frameAutosaveName {
             window.setFrameAutosaveName(frameAutosaveName)
             window.setFrameUsingName(frameAutosaveName)
         }
         window.delegate = self
-        window.contentViewController = NSHostingController(
-            rootView: SettingsView(preferences: preferences, notifications: notifications))
     }
 
     @available(*, unavailable)

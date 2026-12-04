@@ -4,11 +4,16 @@ extension MonitorStore {
     /// Capture latest-known readings once, only on user request. Device identity,
     /// process lists, IP addresses, paths and volume names never cross this boundary.
     func diagnosticSnapshot(capturedAt: Date = .now) -> DiagnosticSnapshot {
-        let memoryAvailable = memoryTotal > 0
-        let networkAvailable = netInHistory.count > 1 && networkInterfaces.contains(where: \.isPresent)
-        let capacityTotal = selectedVolume.map(\.totalBytes) ?? (diskTotal > 0 ? diskTotal : nil)
+        // After sleep or terminal shutdown, invalidated live readings must not be exported as current.
+        let readingsValid = pollingState != .suspended && pollingState != .stopped
+        let memoryAvailable = readingsValid && memoryTotal > 0
+        let networkAvailable =
+            readingsValid && hasMeasuredNetworkInterval && networkInterfaces.contains(where: \.isPresent)
+        let capacityTotal =
+            readingsValid ? (selectedVolume.map(\.totalBytes) ?? (diskTotal > 0 ? diskTotal : nil)) : nil
         // A selected volume with unavailable metadata must not silently export home-volume values.
-        let capacityAvailable = selectedVolume.map(\.availableBytes) ?? (diskTotal > 0 ? diskFree : nil)
+        let capacityAvailable =
+            readingsValid ? (selectedVolume.map(\.availableBytes) ?? (diskTotal > 0 ? diskFree : nil)) : nil
         let pressure: DiagnosticMemoryPressure?
         if memoryAvailable {
             switch memoryBreakdown.pressure {
@@ -22,10 +27,10 @@ extension MonitorStore {
         return DiagnosticSnapshot(
             capturedAt: capturedAt,
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "development",
-            cpuPercent: hasCPUReading ? Self.nonnegativeFinite(cpuUsage) : nil,
+            cpuPercent: readingsValid && hasCPUReading ? Self.nonnegativeFinite(cpuUsage) : nil,
             memoryUsedBytes: memoryAvailable ? memoryUsed : nil,
             memoryTotalBytes: memoryAvailable ? memoryTotal : nil,
-            swapUsedBytes: memoryBreakdown.swapUsed,
+            swapUsedBytes: memoryAvailable ? memoryBreakdown.swapUsed : nil,
             memoryPressureEstimate: pressure,
             networkDownloadBytesPerSecond: networkAvailable ? Self.nonnegativeFinite(netInRate) : nil,
             networkUploadBytesPerSecond: networkAvailable ? Self.nonnegativeFinite(netOutRate) : nil,
@@ -33,14 +38,15 @@ extension MonitorStore {
             networkSessionBytesOut: networkAvailable ? sessionBytesOut : nil,
             volumeTotalBytes: capacityTotal,
             volumeAvailableBytes: capacityAvailable,
-            batteryChargePercent: power.hasBattery && power.hasChargeReading
+            batteryChargePercent: readingsValid && power.hasBattery && power.hasChargeReading
                 ? Self.nonnegativeFinite(power.chargePercent) : nil,
-            batteryHealthPercent: power.healthPercent > 0 ? Self.nonnegativeFinite(power.healthPercent) : nil,
-            isCharging: power.hasChargeReading ? power.isCharging : nil,
-            isPluggedIn: power.isPluggedIn ? true : (power.hasChargeReading ? false : nil),
-            lowPowerModeEnabled: power.lowPowerModeEnabled,
-            systemPowerWatts: power.systemPowerWatts.flatMap(Self.nonnegativeFinite),
-            batteryPowerWatts: power.batteryPowerWatts.flatMap { $0.isFinite ? $0 : nil },
+            batteryHealthPercent: readingsValid && power.healthPercent > 0
+                ? Self.nonnegativeFinite(power.healthPercent) : nil,
+            isCharging: readingsValid && power.hasChargeReading ? power.isCharging : nil,
+            isPluggedIn: readingsValid ? (power.isPluggedIn ? true : (power.hasChargeReading ? false : nil)) : nil,
+            lowPowerModeEnabled: readingsValid ? power.lowPowerModeEnabled : nil,
+            systemPowerWatts: readingsValid ? power.systemPowerWatts.flatMap(Self.nonnegativeFinite) : nil,
+            batteryPowerWatts: readingsValid ? power.batteryPowerWatts.flatMap { $0.isFinite ? $0 : nil } : nil,
             history: diagnosticHistory(endingAt: capturedAt)
         )
     }

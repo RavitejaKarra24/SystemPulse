@@ -57,6 +57,15 @@ struct MetricHistory: Sendable {
     var hourBucketCount: Int { hourly.count }
     var dayBucketCount: Int { daily.count }
 
+    /// Clears stored tiers after an explicit system wall-clock rollback so charts
+    /// resume recording immediately instead of freezing until the clock catches up.
+    mutating func reset() {
+        raw = HistoryRing<TimedMetricSample>(capacity: Self.rawCapacity)
+        hourly = HistoryRing<HistoryBucket>(capacity: Self.hourCapacity)
+        daily = HistoryRing<HistoryBucket>(capacity: Self.dayCapacity)
+        latestTimestamp = nil
+    }
+
     mutating func record(_ value: Double, at timestamp: Date) {
         guard value.isFinite, value >= 0, timestamp.timeIntervalSinceReferenceDate.isFinite,
             latestTimestamp.map({ timestamp > $0 }) ?? true

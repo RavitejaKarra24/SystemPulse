@@ -144,7 +144,12 @@ struct AlertEvent: Codable, Equatable, Sendable, Identifiable {
         self.duration = duration
     }
 
-    var title: String { kind.title }
+    var title: String {
+        if kind == .thermal, value >= 3 {
+            return "Critical thermal state"
+        }
+        return kind.title
+    }
 
     var message: String {
         let seconds = String(format: "%.0f", duration)
@@ -156,15 +161,22 @@ struct AlertEvent: Codable, Equatable, Sendable, Identifiable {
                 "ESTIMATED memory headroom is \(percent(value)) (threshold ≤ \(percent(threshold))) for \(seconds) seconds. "
                 + "This is not OS memory pressure."
         case .diskAvailable:
-            let available = String(format: "%.1f", value / 1_073_741_824)
-            let limit = String(format: "%.1f", threshold / 1_073_741_824)
-            return "Available disk space is \(available) GiB (threshold ≤ \(limit) GiB) for \(seconds) seconds."
+            return
+                "Available disk space is \(diskAmount(value)) (threshold ≤ \(diskAmount(threshold))) for \(seconds) seconds."
         case .batteryCharge:
             return
                 "Battery charge is \(percent(value)) (threshold ≤ \(percent(threshold))) for \(seconds) seconds on battery power."
         case .thermal:
             return "Thermal state is \(value >= 3 ? "critical" : "serious") for \(seconds) seconds."
         }
+    }
+
+    private func diskAmount(_ bytes: Double) -> String {
+        let gb = bytes / 1_000_000_000
+        if gb >= 0.1 { return String(format: "%.1f GB", gb) }
+        let mb = bytes / 1_000_000
+        if mb >= 1 { return String(format: "%.0f MB", mb) }
+        return String(format: "%.0f B", max(0, bytes))
     }
 
     private func percent(_ number: Double) -> String { String(format: "%.0f%%", number) }
@@ -206,6 +218,7 @@ struct AlertEngine: Sendable {
         }
         if let previous = lastEvaluation, timestamp <= previous {
             resetPending()
+            clearFutureCooldowns(after: timestamp)
             lastEvaluation = timestamp
             return []
         }
@@ -244,7 +257,11 @@ struct AlertEngine: Sendable {
             }
             let elapsed = timestamp.timeIntervalSince(start)
             guard elapsed >= rule.duration else { continue }
-            if let lastFired = state.lastFired, timestamp.timeIntervalSince(lastFired) < rule.cooldown { continue }
+            if let lastFired = state.lastFired {
+                let sinceLast = timestamp.timeIntervalSince(lastFired)
+                if sinceLast >= 0, sinceLast < rule.cooldown { continue }
+                if sinceLast < 0 { state.lastFired = nil }
+            }
             events.append(
                 AlertEvent(
                     kind: rule.kind, timestamp: timestamp, value: value, threshold: rule.threshold, duration: elapsed)
@@ -267,6 +284,16 @@ struct AlertEngine: Sendable {
         for kind in Array(states.keys) {
             states[kind]?.pendingSince = nil
             states[kind]?.lastReading = nil
+        }
+    }
+
+    /// A backward clock jump must not suppress future alerts for `rollback + cooldown`.
+    /// Breach latches remain intact so recovery is still required before re-alerting.
+    private mutating func clearFutureCooldowns(after timestamp: Date) {
+        for kind in Array(states.keys) {
+            if let lastFired = states[kind]?.lastFired, lastFired > timestamp {
+                states[kind]?.lastFired = nil
+            }
         }
     }
 }

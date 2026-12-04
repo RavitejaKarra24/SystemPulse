@@ -10,62 +10,73 @@ struct OverviewStrip: View {
         GlassCard(padding: 12) {
             HStack(spacing: 0) {
                 switch tab {
-                case .overview:
+                case .overview, .disk:
                     EmptyView()
                 case .cpu:
                     metricBlock(
                         title: "CPU",
                         value: store.hasCPUReading ? String(format: "%.0f%%", store.cpuUsage) : "—",
-                        subtitle: "peak \(String(format: "%.0f%%", store.cpuPeak))",
+                        subtitle: store.hasCPUReading
+                            ? "peak \(String(format: "%.0f%%", store.cpuPeak))" : "sampling…",
                         color: Theme.accentBlue
                     )
                     divider
                     metricBlock(
                         title: "Load",
-                        value: String(format: "%.2f", store.systemInfo.loadAverage1),
-                        subtitle: String(
-                            format: "%.2f · %.2f", store.systemInfo.loadAverage5, store.systemInfo.loadAverage15),
+                        value: store.systemInfo.uptime > 0
+                            ? String(format: "%.2f", store.systemInfo.loadAverage1) : "—",
+                        subtitle: store.systemInfo.uptime > 0
+                            ? String(
+                                format: "%.2f · %.2f", store.systemInfo.loadAverage5, store.systemInfo.loadAverage15)
+                            : "load averages",
                         color: Theme.accentBlue
                     )
                     divider
                     metricBlock(
                         title: "Top",
                         value: truncated(store.topProcessName, 10),
-                        subtitle: String(format: "%.1f%%", store.topProcessCPU),
+                        subtitle: store.topProcessName == "—"
+                            ? "sampling…" : String(format: "%.1f%%", store.topProcessCPU),
                         color: Theme.accent(for: .cpu)
                     )
                 case .memory:
                     metricBlock(
                         title: "Used",
-                        value: String(format: "%.0f%%", store.memoryUsage),
-                        subtitle: ByteFormatter.format(store.memoryUsed),
+                        value: store.memoryBreakdown.hasReading ? String(format: "%.0f%%", store.memoryUsage) : "—",
+                        subtitle: store.memoryBreakdown.hasReading
+                            ? ByteFormatter.format(store.memoryUsed) : "sampling…",
                         color: Theme.accentViolet
                     )
                     divider
                     metricBlock(
                         title: "Headroom",
-                        value: store.memoryBreakdown.pressure.rawValue,
+                        value: store.memoryBreakdown.hasReading ? store.memoryBreakdown.pressure.rawValue : "—",
                         subtitle: "estimated pressure",
-                        color: Theme.pressureColor(store.memoryBreakdown.pressure)
+                        color: store.memoryBreakdown.hasReading
+                            ? Theme.pressureColor(store.memoryBreakdown.pressure) : Theme.textSecondary
                     )
                     divider
                     metricBlock(
                         title: "Wired",
-                        value: ByteFormatter.format(store.memoryBreakdown.wired),
-                        subtitle: "compressed \(ByteFormatter.format(store.memoryBreakdown.compressed))",
+                        value: store.memoryBreakdown.hasReading
+                            ? ByteFormatter.format(store.memoryBreakdown.wired) : "—",
+                        subtitle: store.memoryBreakdown.hasReading
+                            ? "compressed \(ByteFormatter.format(store.memoryBreakdown.compressed))" : "sampling…",
                         color: Theme.accentViolet
                     )
                 case .network:
                     metricBlock(
                         title: "Down",
-                        value: ByteFormatter.formatRate(store.networkPageInRate),
+                        value: store.hasMeasuredNetworkInterval
+                            ? ByteFormatter.formatRate(store.networkPageInRate) : "—",
                         subtitle: "\(store.networkPeakLabel) \(ByteFormatter.formatRate(store.networkPageInPeak))",
                         color: Theme.accentTeal
                     )
                     divider
                     metricBlock(
                         title: "Up",
-                        value: ByteFormatter.formatRate(store.networkPageOutRate),
+                        value: store.hasMeasuredNetworkInterval
+                            ? ByteFormatter.formatRate(store.networkPageOutRate) : "—",
                         subtitle: "\(store.networkPeakLabel) \(ByteFormatter.formatRate(store.networkPageOutPeak))",
                         color: Theme.accentBlue
                     )
@@ -75,27 +86,6 @@ struct OverviewStrip: View {
                         value: ByteFormatter.format(store.networkPageTotalBytes),
                         subtitle: "total transferred",
                         color: Theme.accent(for: .network)
-                    )
-                case .disk:
-                    metricBlock(
-                        title: "Used",
-                        value: String(format: "%.0f%%", store.diskUsage),
-                        subtitle: ByteFormatter.format(store.diskUsed),
-                        color: Theme.loadColor(store.diskUsage)
-                    )
-                    divider
-                    metricBlock(
-                        title: "Free",
-                        value: ByteFormatter.format(store.diskFree),
-                        subtitle: "of \(ByteFormatter.format(store.diskTotal))",
-                        color: Theme.accentGreen
-                    )
-                    divider
-                    metricBlock(
-                        title: "Review",
-                        value: store.reclaimableBytes > 0 ? ByteFormatter.format(store.reclaimableBytes) : "—",
-                        subtitle: store.isScanning ? "scanning…" : "cleanup candidates",
-                        color: Theme.accentOrange
                     )
                 case .power:
                     metricBlock(
@@ -110,15 +100,16 @@ struct OverviewStrip: View {
                     metricBlock(
                         title: "Draw",
                         value: store.power.systemPowerWatts.map { String(format: "%.1f W", $0) } ?? "—",
-                        subtitle: "peak \(String(format: "%.1f W", store.powerDrawPeak))",
-                        color: Theme.accentYellow
+                        subtitle: store.powerDrawPeak > 0
+                            ? "peak \(String(format: "%.1f W", store.powerDrawPeak))" : "peak unavailable",
+                        color: Theme.accentOrange
                     )
                     divider
                     metricBlock(
                         title: store.power.hasBattery ? "Health" : "Adapter",
                         value: store.power.hasBattery
                             ? (store.power.healthPercent > 0
-                                ? String(format: "%.0f%%", store.power.healthPercent) : "—")
+                                ? String(format: "%.0f%%", min(100, store.power.healthPercent)) : "—")
                             : (store.power.adapterWatts.map { "\($0) W" } ?? "—"),
                         subtitle: store.power.hasBattery
                             ? (store.power.hasCycleCountReading
@@ -172,7 +163,9 @@ struct PerCoreCPUCard: View {
     var body: some View {
         GlassCard(padding: 12) {
             VStack(alignment: .leading, spacing: 10) {
-                SectionLabel(text: "Core activity", trailing: "\(cores.count) cores · % used")
+                SectionLabel(
+                    text: "Core activity",
+                    trailing: cores.isEmpty ? "Sampling…" : "\(cores.count) cores · % used")
 
                 if cores.isEmpty {
                     Text("Sampling…")
@@ -234,31 +227,35 @@ struct MemoryBreakdownCard: View {
     }
 
     var body: some View {
+        let currentSegments = segments
+        let segmentSum = currentSegments.reduce(0.0) { $0 + Double($1.bytes) }
+        let denominator = max(total, segmentSum)
         GlassCard(padding: 14) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     SectionLabel(text: "Breakdown")
-                    Spacer()
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(Theme.pressureColor(breakdown.pressure))
-                            .frame(width: 6, height: 6)
-                        Text(breakdown.pressure.rawValue + " · estimate")
+                    if breakdown.hasReading {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(Theme.pressureColor(breakdown.pressure))
+                                .frame(width: 6, height: 6)
+                            Text(breakdown.pressure.rawValue + " · estimate")
+                                .font(Theme.smallCaption)
+                                .foregroundStyle(Theme.pressureColor(breakdown.pressure))
+                                .help("Estimated from free and cached memory, not macOS's exact memory-pressure signal")
+                        }
+                    } else {
+                        Text("Sampling…")
                             .font(Theme.smallCaption)
-                            .foregroundStyle(Theme.pressureColor(breakdown.pressure))
-                            .help("Estimated from free and cached memory, not macOS's exact memory-pressure signal")
+                            .foregroundStyle(Theme.textSecondary)
                     }
                 }
 
                 // Stacked bar
                 GeometryReader { geo in
                     HStack(spacing: 0) {
-                        ForEach(segments) { seg in
-                            let w =
-                                geo.size.width
-                                * CGFloat(
-                                    Double(seg.bytes) / max(total, Double(segments.reduce(UInt64(0)) { $0 + $1.bytes }))
-                                )
+                        ForEach(currentSegments) { seg in
+                            let w = geo.size.width * CGFloat(Double(seg.bytes) / denominator)
                             if seg.bytes > 0 {
                                 RoundedRectangle(cornerRadius: 3, style: .continuous)
                                     .fill(
@@ -273,6 +270,7 @@ struct MemoryBreakdownCard: View {
                     }
                 }
                 .frame(height: 20)
+                .background(Theme.trackColor)
                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
 
                 // Legend
@@ -280,7 +278,7 @@ struct MemoryBreakdownCard: View {
                     columns: [GridItem(.flexible()), GridItem(.flexible())],
                     spacing: 8
                 ) {
-                    ForEach(segments) { seg in
+                    ForEach(currentSegments) { seg in
                         HStack(spacing: 6) {
                             RoundedRectangle(cornerRadius: 2, style: .continuous)
                                 .fill(seg.color)
@@ -457,9 +455,9 @@ struct SystemFooterCard: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            footerItem(icon: "clock", text: ByteFormatter.formatUptime(info.uptime))
+            footerItem(icon: "clock", text: info.uptime > 0 ? ByteFormatter.formatUptime(info.uptime) : "—")
             bullet
-            footerItem(icon: "square.stack.3d.up", text: "\(info.processCount) procs")
+            footerItem(icon: "square.stack.3d.up", text: info.processCount > 0 ? "\(info.processCount) procs" : "—")
             bullet
             footerItem(icon: thermalIcon, text: thermalLabel)
         }
@@ -493,9 +491,9 @@ struct SystemFooterCard: View {
 
     private var thermalLabel: String {
         switch info.thermalState {
-        case .nominal: return "Cool"
+        case .nominal: return "Nominal"
         case .fair: return "Warm"
-        case .serious: return "Hot"
+        case .serious: return "Serious"
         case .critical: return "Critical"
         @unknown default: return "Thermal"
         }

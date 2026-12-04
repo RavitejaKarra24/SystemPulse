@@ -1,7 +1,7 @@
 import SwiftUI
 
 private enum Route: Hashable {
-    case process(String)
+    case process(String, MetricTab)
     case diskItem(String)
 }
 
@@ -16,31 +16,41 @@ struct RootView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Group {
+            ZStack {
+                // Keep MainView mounted behind detail routes so search text,
+                // expanded rows, chart freeze/range, and scroll offset survive Back/Esc.
+                MainView(
+                    store: store,
+                    preferences: preferences,
+                    tab: $tab,
+                    searchFocusToken: $searchFocusToken,
+                    onSelectProcess: { group in push(.process(group.id, tab)) },
+                    onSelectDiskItem: { item in push(.diskItem(item.id)) },
+                    onOpenSettings: onOpenSettings
+                )
+                .opacity(path.isEmpty ? 1 : 0)
+                .allowsHitTesting(path.isEmpty)
+                .accessibilityHidden(!path.isEmpty)
+
                 if let route = path.last {
-                    switch route {
-                    case .process(let id):
-                        ScrollView {
-                            ProcessDetailView(store: store, groupId: id, onBack: pop)
-                        }.id(id)
-                    case .diskItem(let id):
-                        ScrollView {
+                    Group {
+                        switch route {
+                        case .process(let id, let sourceTab):
+                            ProcessDetailView(
+                                store: store, groupId: id,
+                                initialTab: sourceTab == .memory ? .memory : .cpu,
+                                onBack: pop
+                            )
+                            .id(id)
+                        case .diskItem(let id):
                             DiskItemDetailView(store: store, itemId: id, onBack: pop, onDeleted: pop)
-                        }.id(id)
+                                .id(id)
+                        }
                     }
-                } else {
-                    MainView(
-                        store: store,
-                        preferences: preferences,
-                        tab: $tab,
-                        searchFocusToken: $searchFocusToken,
-                        onSelectProcess: { group in push(.process(group.id)) },
-                        onSelectDiskItem: { item in push(.diskItem(item.id)) },
-                        onOpenSettings: onOpenSettings
-                    )
+                    .background(AppBackground())
+                    .transition(.opacity)
                 }
             }
-            .transition(.opacity)
             .animation(Theme.pageAnimation, value: path)
 
             if let toast = store.toast {
@@ -62,6 +72,7 @@ struct RootView: View {
         .clipped()
 
         .focusable()
+        .focusEffectDisabled()
         .onKeyPress(keys: [.escape], phases: .down) { press in
             guard
                 PanelKeyboardPolicy.allowsNamedKey(
@@ -90,6 +101,13 @@ struct RootView: View {
                 modifiers: press.modifiers, hasDetail: !path.isEmpty, topic: tab)
             {
                 searchFocusToken.toggle()
+                return .handled
+            }
+            return .ignored
+        }
+        .onKeyPress(keys: [KeyEquivalent("c")], phases: .down) { press in
+            if press.modifiers.subtracting(.capsLock) == [.command, .shift] {
+                store.copySnapshot()
                 return .handled
             }
             return .ignored
@@ -136,9 +154,6 @@ struct MainView: View {
                     }
                     .padding(.horizontal, Theme.outerPadding)
                     .padding(.bottom, Theme.outerPadding)
-                    // Only the page fades; its graphs and rows never inherit
-                    // the navigation animation or interpolate unrelated data.
-                    .transaction { $0.animation = nil }
                 }
                 .id(tab)
                 .transition(.opacity)
@@ -147,9 +162,6 @@ struct MainView: View {
             .clipped()
         }
         .frame(width: Theme.popoverWidth)
-        .onChange(of: preferences.visibleModules) {
-            if !preferences.isModuleVisible(tab) { tab = .overview }
-        }
         .onChange(of: tab) { _, newTab in
             if newTab != .cpu && newTab != .memory { searchText = "" }
         }
@@ -165,7 +177,7 @@ struct MainView: View {
                 })
         case .cpu:
             GraphCard(
-                history: store.cpuHistory,
+                history: [],
                 metric: .cpu,
                 formatter: { String(format: "%.0f%%", $0) },
                 fixedCeiling: 100,
@@ -182,7 +194,7 @@ struct MainView: View {
                 onSelect: onSelectProcess
             )
             if let recorder = store.usageRecorder {
-                CPUHistoryCard(recorder: recorder) { message, isError in
+                CPUHistoryCard(recorder: recorder, preferences: preferences) { message, isError in
                     store.showToast(message, isError: isError)
                 }
             }
@@ -190,9 +202,9 @@ struct MainView: View {
 
         case .memory:
             GraphCard(
-                history: store.memoryHistory,
+                history: [],
                 metric: .memory,
-                formatter: { ByteFormatter.format(UInt64(max(0, $0))) },
+                formatter: { ByteFormatter.formatBytes($0) },
                 fixedCeiling: Double(store.memoryTotal),
                 title: "Memory footprint",
                 timedHistory: store.memoryTimeline
@@ -222,10 +234,9 @@ struct MainView: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
             GraphCard(
-                history: store.netInHistory,
+                history: [],
                 metric: .network,
                 formatter: { ByteFormatter.formatRate($0) },
-                secondaryHistory: store.netOutHistory,
                 secondaryColor: Theme.accentBlue,
                 title: store.selectedNetworkInterfaceID == nil ? "All-interface traffic" : "Interface traffic",
                 primaryLabel: "Download", secondaryLabel: "Upload",
@@ -249,9 +260,9 @@ struct MainView: View {
             )
             DiskGaugeCard(store: store, volume: store.selectedVolume)
             GraphCard(
-                history: store.diskReadHistory, metric: .disk,
+                history: [], metric: .disk,
                 formatter: { ByteFormatter.formatRate($0) }, height: 100,
-                secondaryHistory: store.diskWriteHistory, secondaryColor: Theme.accentViolet,
+                secondaryColor: Theme.accentViolet,
                 title: "All-device disk activity", primaryLabel: "Read", secondaryLabel: "Write",
                 timedHistory: store.diskReadTimeline,
                 secondaryTimedHistory: store.diskWriteTimeline
@@ -259,7 +270,7 @@ struct MainView: View {
             DiskIOCard(store: store)
             SectionLabel(text: store.scanScope.isReadOnly ? "Folder inventory" : "Home-folder cleanup")
             ScanStatusBar(store: store)
-            CleanupQueueCard(store: store)
+            CleanupQueueCard(store: store, preferences: preferences)
             if store.scanScope.isReadOnly {
                 FolderInventoryCard(store: store)
                     .id(store.diskScanRevision)
@@ -277,7 +288,7 @@ struct MainView: View {
             // until there are enough points to read as a trend.
             if store.powerDrawHistory.count >= 5 {
                 GraphCard(
-                    history: store.powerDrawHistory,
+                    history: [],
                     metric: .power,
                     formatter: { String(format: "%.1f W", $0) },
                     height: 110,

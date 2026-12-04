@@ -23,15 +23,19 @@ OUTPUT_DIR=''
 DURATION="${SYSTEMPULSE_PERFORMANCE_DURATION:-60}"
 WARMUP="${SYSTEMPULSE_PERFORMANCE_WARMUP:-15}"
 SELECTED=''
+SEEN=' '
+SCENARIO_SET=0
 while (($#)); do
     case "$1" in
         --output-dir|--duration|--warmup|--scenario)
             (($# >= 2)) || fail "Missing value for $1"
+            [[ "$SEEN" != *" $1 "* ]] || fail "Duplicate option: $1"
+            SEEN+="$1 "
             case "$1" in
                 --output-dir) OUTPUT_DIR="$2" ;;
                 --duration) DURATION="$2" ;;
                 --warmup) WARMUP="$2" ;;
-                --scenario) SELECTED="$2" ;;
+                --scenario) SELECTED="$2"; SCENARIO_SET=1 ;;
             esac
             shift 2 ;;
         --help|-h) usage; exit 0 ;;
@@ -47,7 +51,7 @@ WARMUP=$((10#$WARMUP))
 ((DURATION >= 30 && DURATION <= 3600)) || fail 'Duration must be from 30 to 3600'
 ((WARMUP >= 15 && WARMUP <= 300)) || fail 'Warmup must be from 15 to 300'
 SCENARIOS=(hidden-default hidden-disk-menu hidden-alerts hidden-disk-alert open-overview)
-if [[ -n "$SELECTED" ]]; then
+if ((SCENARIO_SET)); then
     case "$SELECTED" in
         hidden-default|hidden-disk-menu|hidden-alerts|hidden-disk-alert|open-overview) SCENARIOS=("$SELECTED") ;;
         *) fail "Unknown scenario: $SELECTED" ;;
@@ -55,16 +59,17 @@ if [[ -n "$SELECTED" ]]; then
 fi
 
 [[ "$(uname -s)" == Darwin ]] || fail 'macOS 14+ is required'
+((EUID != 0)) || fail 'Run as the logged-in user, not root/sudo'
 command -v swift >/dev/null || fail 'Swift/Xcode toolchain not found'
 [[ -n "$OUTPUT_DIR" && -d "$OUTPUT_DIR" && -w "$OUTPUT_DIR" ]] || fail 'Choose an existing writable output directory'
 [[ "$OUTPUT_DIR" != *$'\n'* && "$OUTPUT_DIR" != *$'\r'* ]] || fail 'Output path cannot contain newlines'
 # Canonicalize existing directory before policy checks; symlinks cannot bypass protected paths.
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
+[[ "$OUTPUT_DIR" != / ]] || fail 'Cannot write reports at filesystem root'
 case "$OUTPUT_DIR/" in
-    /|/System/*|/Library/*|/usr/*|/bin/*|/sbin/*|/dev/*|/private/etc/*|/private/var/db/*)
+    /System/*|/Library/*|/usr/*|/bin/*|/sbin/*|/dev/*|/private/etc/*|/private/var/db/*)
         fail "Unsafe output directory: $OUTPUT_DIR" ;;
 esac
-[[ "$OUTPUT_DIR" != / ]] || fail 'Cannot write reports at filesystem root'
 [[ "$OUTPUT_DIR" != "$ROOT_DIR" && "$OUTPUT_DIR" != "$ROOT_DIR/"* ]] || fail 'Reports must be outside the repository'
 [[ -f "$ROOT_DIR/Tests/SystemPulseTests/PerformanceProbeTests.swift" ]] || fail 'Probe test file is missing'
 

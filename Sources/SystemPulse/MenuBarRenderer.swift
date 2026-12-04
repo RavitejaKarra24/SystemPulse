@@ -5,16 +5,45 @@ enum MenuBarRenderer {
     /// A visualization ceiling, not a claim about the Mac's link capacity.
     private static let networkGaugeCeiling = 2.0 * 1_048_576
 
+    /// Cached static 18x18 template pulse artwork for `.compact`, `.detailed`, and `.iconOnly`.
+    private static let cachedPulseImage: NSImage = {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            let pulse = NSBezierPath()
+            pulse.move(to: NSPoint(x: 1, y: 9))
+            for point in [
+                NSPoint(x: 5, y: 9), NSPoint(x: 7, y: 15), NSPoint(x: 10, y: 3),
+                NSPoint(x: 12, y: 9), NSPoint(x: 17, y: 9),
+            ] {
+                pulse.line(to: point)
+            }
+            pulse.lineWidth = 1.5
+            pulse.lineJoinStyle = .round
+            pulse.lineCapStyle = .round
+            NSColor.black.setStroke()  // Template alpha, not a fixed light/dark foreground.
+            pulse.stroke()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }()
+
+    /// Quantized gauge levels so callers can skip redraws when visible bars haven't changed.
+    static func gaugeSignature(readings: MenuBarReadings, metrics: [MenuBarMetric]) -> [Int] {
+        MenuBarMetric.normalized(metrics).map { metric in
+            guard let value = gaugeValue(metric, readings: readings) else { return -1 }
+            return Int((value * 200).rounded())
+        }
+    }
+
     static func image(
         readings: MenuBarReadings,
         metrics: [MenuBarMetric],
         style: Preferences.MenuBarStyle
     ) -> NSImage {
         let metrics = MenuBarMetric.normalized(metrics)
-        let image: NSImage
         switch style {
         case .gauges:
-            image = NSImage(size: NSSize(width: metrics.count * 26, height: 18), flipped: false) { _ in
+            let image = NSImage(size: NSSize(width: metrics.count * 26, height: 18), flipped: false) { _ in
                 for (index, metric) in metrics.enumerated() {
                     drawLabeledBar(
                         x: CGFloat(index * 26), label: gaugeLabel(metric),
@@ -22,27 +51,12 @@ enum MenuBarRenderer {
                 }
                 return true
             }
+            image.isTemplate = true
+            return image
         case .compact, .detailed, .iconOnly:
             // A generic pulse, never CPU/memory gauges masquerading as an icon-only style.
-            image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
-                let pulse = NSBezierPath()
-                pulse.move(to: NSPoint(x: 1, y: 9))
-                for point in [
-                    NSPoint(x: 5, y: 9), NSPoint(x: 7, y: 15), NSPoint(x: 10, y: 3),
-                    NSPoint(x: 12, y: 9), NSPoint(x: 17, y: 9),
-                ] {
-                    pulse.line(to: point)
-                }
-                pulse.lineWidth = 1.5
-                pulse.lineJoinStyle = .round
-                pulse.lineCapStyle = .round
-                NSColor.black.setStroke()  // Template alpha, not a fixed light/dark foreground.
-                pulse.stroke()
-                return true
-            }
+            return cachedPulseImage
         }
-        image.isTemplate = true
-        return image
     }
 
     static func title(
@@ -60,10 +74,10 @@ enum MenuBarRenderer {
                 numericTitle(metric, readings: readings, detailed: style == .detailed)
             }.joined(separator: "  ")
         }
-        // Five metrics remain readable without consuming an unbounded status-item width.
+        // Omit explicit .foregroundColor so NSStatusBarButtonCell applies native
+        // menu-bar vibrancy and white text inversion when highlighted.
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: metrics.count > 3 ? 10 : 11, weight: .medium),
-            .foregroundColor: NSColor.labelColor,
+            .font: NSFont.monospacedDigitSystemFont(ofSize: metrics.count > 3 ? 10 : 11, weight: .medium)
         ]
         return NSAttributedString(string: text, attributes: attributes)
     }

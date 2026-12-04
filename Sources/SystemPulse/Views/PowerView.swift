@@ -106,9 +106,10 @@ struct BatteryHealthCard: View {
     }
 
     private var healthColor: Color {
+        let isNormal = condition.caseInsensitiveCompare("Normal") == .orderedSame
+        if !condition.isEmpty && !isNormal { return Theme.accentOrange }
         guard let healthFraction else { return Theme.textSecondary }
-        return healthFraction >= 0.8 && condition.caseInsensitiveCompare("Normal") == .orderedSame
-            ? Theme.accentGreen : Theme.accentOrange
+        return healthFraction >= 0.8 ? Theme.accentGreen : Theme.accentOrange
     }
 
     var body: some View {
@@ -116,7 +117,6 @@ struct BatteryHealthCard: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     SectionLabel(text: "Battery Health")
-                    Spacer()
                     HStack(spacing: 5) {
                         Circle()
                             .fill(healthColor)
@@ -153,10 +153,10 @@ struct BatteryHealthCard: View {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     detailRow("Cycles", cycleText)
                     detailRow("Capacity", capacityText)
-                    if let temp = power.temperatureC {
+                    if let temp = power.temperatureC, temp.isFinite {
                         detailRow("Battery temperature", String(format: "%.1f °C", temp))
                     }
-                    if let flow = power.batteryPowerWatts, abs(flow) >= 0.05 {
+                    if let flow = power.batteryPowerWatts, flow.isFinite, abs(flow) >= 0.05 {
                         detailRow(
                             flow > 0 ? "Charging at" : "Discharging at",
                             String(format: "%.1f W", abs(flow)))

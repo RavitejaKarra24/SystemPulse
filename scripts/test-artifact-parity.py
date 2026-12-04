@@ -128,6 +128,21 @@ class ArtifactParityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "app bundle directory"):
             parity.verify(self.source, self.archive, [self.root / "missing.app"])
 
+    def testSymlinkedInfoPlistFails(self):
+        archive_plist = self.archive / "Contents/Info.plist"
+        archive_plist.unlink()
+        archive_plist.symlink_to(self.source)
+        with self.assertRaisesRegex(ValueError, "Info.plist"):
+            parity.verify(self.source, self.archive, [])
+
+    def testSourceIconMismatchFails(self):
+        source_icon = self.root / "AppIcon.icns"
+        source_icon.write_bytes(b"different source icon")
+        with self.assertRaisesRegex(ValueError, "icon differs"):
+            parity.verify(self.source, self.archive, [])
+        source_icon.write_bytes(b"fixture icon")
+        parity.verify(self.source, self.archive, [])
+
 
 if __name__ == "__main__":
     unittest.main()

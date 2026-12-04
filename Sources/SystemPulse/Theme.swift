@@ -16,17 +16,16 @@ enum Theme {
     // MARK: - Accent colors
 
     static let accentBlue = Color(nsColor: .systemBlue)
-    static let accentBlueDim = accentBlue.opacity(0.20)
     static let accentViolet = Color(nsColor: .systemPurple)
     static let accentTeal = Color(nsColor: .systemTeal)
     static let accentOrange = Color(nsColor: .systemOrange)
     static let accentGreen = Color(nsColor: .systemGreen)
     static let accentRed = Color(nsColor: .systemRed)
-    static let accentYellow = Color(nsColor: .systemOrange)
+    static let accentYellow = Color(nsColor: .systemYellow)
 
     static let textPrimary = Color.primary
     static let textSecondary = Color.secondary
-    static let textTertiary = Color(nsColor: .secondaryLabelColor)
+    static let textTertiary = Color(nsColor: .tertiaryLabelColor)
 
     static let gridLine = Color.primary.opacity(0.09)
     static let trackColor = Color.primary.opacity(0.07)
@@ -46,18 +45,6 @@ enum Theme {
         case .disk: return accentOrange
         case .power: return accentGreen
         }
-    }
-
-    static func accentSoft(for metric: MetricType) -> Color {
-        accent(for: metric).opacity(0.18)
-    }
-
-    static func barGradient(for metric: MetricType) -> LinearGradient {
-        let c = accent(for: metric)
-        return LinearGradient(
-            colors: [c.opacity(0.35), c.opacity(0.75), c],
-            startPoint: .bottom, endPoint: .top
-        )
     }
 
     static func ringGradient(for metric: MetricType) -> AngularGradient {
@@ -122,7 +109,6 @@ enum Theme {
     static let smallCaption = rounded(10, weight: .medium)
     static let badgeFont = rounded(10, weight: .semibold)
     static let buttonFont = rounded(13, weight: .semibold)
-    static let monoCaption = Font.system(size: 11, weight: .medium, design: .monospaced)
 
     // MARK: - Animation
 
@@ -130,10 +116,6 @@ enum Theme {
     static let smoothSpring = Animation.spring(response: 0.4, dampingFraction: 0.85)
     static let quickSpring = Animation.spring(response: 0.28, dampingFraction: 0.8)
     static let snappy = Animation.spring(response: 0.22, dampingFraction: 0.86)
-    static let pushTransition = AnyTransition.asymmetric(
-        insertion: .move(edge: .trailing).combined(with: .opacity),
-        removal: .move(edge: .leading).combined(with: .opacity)
-    )
 }
 
 // MARK: - Reusable background
@@ -180,26 +162,33 @@ struct FilledPillButton: View {
     var isDestructive: Bool = false
     let action: () -> Void
 
+    @Environment(\.isEnabled) private var isEnabled
     @State private var isHovered = false
+
+    private var activeHover: Bool { isEnabled && isHovered }
 
     var body: some View {
         Button(role: isDestructive ? .destructive : nil, action: action) {
             Text(title)
                 .font(Theme.buttonFont)
-                .foregroundStyle(color)
+                .foregroundStyle(isEnabled ? color : Theme.textSecondary)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 9)
+                .padding(.vertical, 10)
                 .background(
-                    color.opacity(isHovered ? 0.18 : 0.10), in: RoundedRectangle(cornerRadius: Theme.pillCorner)
+                    (isEnabled ? color : Theme.textSecondary).opacity(activeHover ? 0.18 : (isEnabled ? 0.10 : 0.06)),
+                    in: RoundedRectangle(cornerRadius: Theme.pillCorner, style: .continuous)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: Theme.pillCorner).strokeBorder(
-                        color.opacity(0.24), lineWidth: 1))
+                    RoundedRectangle(cornerRadius: Theme.pillCorner, style: .continuous).strokeBorder(
+                        (isEnabled ? color : Theme.cardStroke).opacity(isEnabled ? 0.24 : 0.6), lineWidth: 1)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: Theme.pillCorner, style: .continuous))
         }
         .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.55)
         .accessibleControlFocus(cornerRadius: Theme.pillCorner)
-        .onHover { isHovered = $0 }
-        .animation(Theme.snappy, value: isHovered)
+        .onHover { isHovered = isEnabled && $0 }
+        .animation(Theme.snappy, value: activeHover)
     }
 }
 
@@ -207,28 +196,33 @@ struct OutlinePillButton: View {
     let title: String
     let action: () -> Void
 
+    @Environment(\.isEnabled) private var isEnabled
     @State private var isHovered = false
+
+    private var activeHover: Bool { isEnabled && isHovered }
 
     var body: some View {
         Button(action: action) {
             Text(title)
                 .font(Theme.buttonFont)
-                .foregroundStyle(Theme.textPrimary)
+                .foregroundStyle(isEnabled ? Theme.textPrimary : Theme.textSecondary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
                 .background(
                     ZStack {
-                        RoundedRectangle(cornerRadius: Theme.pillCorner).fill(
-                            isHovered ? Theme.rowHover : Theme.insetFill)
-                        RoundedRectangle(cornerRadius: Theme.pillCorner).strokeBorder(
+                        RoundedRectangle(cornerRadius: Theme.pillCorner, style: .continuous).fill(
+                            activeHover ? Theme.rowHover : Theme.insetFill)
+                        RoundedRectangle(cornerRadius: Theme.pillCorner, style: .continuous).strokeBorder(
                             Theme.cardStroke, lineWidth: 1)
                     }
                 )
+                .contentShape(RoundedRectangle(cornerRadius: Theme.pillCorner, style: .continuous))
         }
         .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.55)
         .accessibleControlFocus(cornerRadius: Theme.pillCorner)
-        .onHover { isHovered = $0 }
-        .animation(Theme.snappy, value: isHovered)
+        .onHover { isHovered = isEnabled && $0 }
+        .animation(Theme.snappy, value: activeHover)
     }
 }
 
@@ -241,24 +235,22 @@ struct UsageBar: View {
     var width: CGFloat = 44
 
     private var fraction: CGFloat {
-        guard maxValue > 0 else { return 0 }
+        guard maxValue > 0, value.isFinite, maxValue.isFinite else { return 0 }
         return CGFloat(min(1, max(0, value / maxValue)))
     }
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Theme.trackColor)
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: [color.opacity(0.7), color],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
+        ZStack(alignment: .leading) {
+            Capsule().fill(Theme.trackColor)
+            Capsule()
+                .fill(
+                    LinearGradient(
+                        colors: [color.opacity(0.7), color],
+                        startPoint: .leading,
+                        endPoint: .trailing
                     )
-                    .frame(width: geo.size.width * fraction)
-            }
+                )
+                .frame(width: width * fraction)
         }
         .frame(width: width, height: 4)
         .animation(Theme.quickSpring, value: fraction)
@@ -308,7 +300,10 @@ struct ToastBanner: View {
                 }
             }
             if toast.isError {
-                ScrollView { messageText }.frame(maxHeight: 110)
+                ViewThatFits(in: .vertical) {
+                    messageText
+                    ScrollView { messageText }.frame(height: 110)
+                }
             } else {
                 messageText
             }
@@ -316,10 +311,10 @@ struct ToastBanner: View {
         .padding(14)
         .frame(maxWidth: Theme.popoverWidth - 40, alignment: .leading)
         .background {
-            RoundedRectangle(cornerRadius: 12).fill(.regularMaterial)
+            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.regularMaterial)
         }
         .overlay(
-            RoundedRectangle(cornerRadius: 12).strokeBorder(
+            RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(
                 Theme.cardStroke, lineWidth: 1)
         )
         .transition(.move(edge: .bottom).combined(with: .opacity))

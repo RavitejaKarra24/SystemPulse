@@ -164,6 +164,7 @@ final class CPUUsageLogTests: XCTestCase {
         XCTAssertFalse(second.isLoaded)
         second.record(sampleGroups, interval: 10, at: base.addingTimeInterval(10), isWarm: false)
         second.flush(now: base.addingTimeInterval(10))
+        second.waitForPendingWrites()
         let reloaded = CPUUsageRecorder(directory: directory, calendar: calendar, loadImmediately: true)
         XCTAssertEqual(reloaded.log.summary(.apps, since: base.addingTimeInterval(-60)).loggedSeconds, 20)
     }
@@ -198,14 +199,103 @@ final class CPUUsageLogTests: XCTestCase {
     // MARK: Store wiring
 
     @MainActor
-    func testStoreLogsTimeBetweenAcceptedProcessPasses() {
+    func testStoreLogsTimeBetweenAcceptedProcessPasses() throws {
+        let fixture = try SettingsPreferencesFixture()
         let recorder = CPUUsageRecorder(directory: nil, calendar: calendar)
-        let store = MonitorStore(usageRecorder: recorder, startPolling: false)
+        let store = MonitorStore(
+            usageRecorder: recorder, startPolling: false, preferences: fixture.makePreferences())
         store.applyProcesses(sampleGroups, at: base)
         XCTAssertTrue(recorder.log.isEmpty, "the first pass has no interval to credit")
         store.applyProcesses(sampleGroups, at: base.addingTimeInterval(15))
         let summary = recorder.log.summary(.apps, since: base.addingTimeInterval(-60))
         XCTAssertEqual(summary.loggedSeconds, 15)
         XCTAssertEqual(summary.rows.first?.name, "Browser")
+    }
+
+    @MainActor
+    func testStoreRespectsPausedCPUHistoryPreference() throws {
+        let fixture = try SettingsPreferencesFixture()
+        let preferences = fixture.makePreferences()
+        preferences.recordCPUHistory = false
+        let recorder = CPUUsageRecorder(directory: nil, calendar: calendar)
+        let store = MonitorStore(usageRecorder: recorder, startPolling: false, preferences: preferences)
+        store.applyProcesses(sampleGroups, at: base)
+        store.applyProcesses(sampleGroups, at: base.addingTimeInterval(15))
+        XCTAssertTrue(recorder.log.isEmpty)
+    }
+
+    func testSameExecutableAcrossMultiplePIDsTracksCombinedPeak() throws {
+        var log = CPUUsageLog(calendar: calendar)
+        let helpers = group(
+            "/Applications/Browser.app", "Browser",
+            [
+                stat(10, "Renderer", cpu: 14, path: "/Applications/Browser.app/Renderer"),
+                stat(11, "Renderer", cpu: 16, path: "/Applications/Browser.app/Renderer"),
+            ])
+        log.record([helpers], interval: 10, at: base, isWarm: false)
+        let row = try XCTUnwrap(log.summary(.processes, since: base.addingTimeInterval(-60)).rows.first)
+        XCTAssertEqual(row.averagePercent, 30, accuracy: 1e-9)
+        XCTAssertEqual(row.peakPercent, 30, accuracy: 1e-9)
+        XCTAssertGreaterThanOrEqual(row.peakPercent, row.averagePercent)
+    }
+
+    func testIntervalStraddlingHourBoundarySplitsProportionally() {
+        var log = CPUUsageLog(calendar: calendar)
+        // Interval [10:59:50Z, 11:00:05Z] straddles 11:00:00Z: 10s in 10:00 hour, 5s in 11:00 hour.
+        let end = base.addingTimeInterval(3605)
+        log.record(sampleGroups, interval: 15, at: end, isWarm: false)
+        XCTAssertEqual(log.buckets[base]?.loggedSeconds ?? 0, 10, accuracy: 1e-9)
+        XCTAssertEqual(log.buckets[base.addingTimeInterval(3600)]?.loggedSeconds ?? 0, 5, accuracy: 1e-9)
+    }
+
+    func testThermalKnownCoverageIsTrackedSeparately() {
+        var log = CPUUsageLog(calendar: calendar)
+        log.record(sampleGroups, interval: 10, at: base, isWarm: true, thermalKnown: true)
+        log.record(sampleGroups, interval: 30, at: base.addingTimeInterval(30), isWarm: false, thermalKnown: false)
+        let summary = log.summary(.apps, since: base.addingTimeInterval(-60))
+        XCTAssertEqual(summary.loggedSeconds, 40)
+        XCTAssertEqual(summary.thermalKnownSeconds, 10)
+        XCTAssertEqual(summary.warmSeconds, 10)
+        XCTAssertEqual(summary.warmFraction, 0.25, accuracy: 1e-9)
+    }
+
+    func testCSVNeutralizesLeadingNewlineAndHandlesZeroLimit() {
+        XCTAssertEqual(CPUUsageLog.csvField("\n=CMD()"), "\"'\n=CMD()\"")
+        var log = CPUUsageLog(calendar: calendar)
+        log.record(sampleGroups, interval: 10, at: base, isWarm: false)
+        XCTAssertTrue(log.summary(.apps, since: base.addingTimeInterval(-60), limit: 0).rows.isEmpty)
+    }
+
+    @MainActor
+    func testTimezoneChangeDoesNotDuplicateBucketsOrLeaveZombieFilesOnClear() throws {
+        let directory = try temporaryDirectory()
+        var ist = Calendar(identifier: .gregorian)
+        ist.timeZone = TimeZone(secondsFromGMT: 19_800)!  // UTC+05:30
+        var pdt = Calendar(identifier: .gregorian)
+        pdt.timeZone = TimeZone(secondsFromGMT: -25_200)!  // UTC-07:00
+
+        let first = CPUUsageRecorder(directory: directory, calendar: ist, loadImmediately: true)
+        first.record(sampleGroups, interval: 15, at: base, isWarm: false)
+        first.flush(now: base)
+
+        let second = CPUUsageRecorder(directory: directory, calendar: pdt, loadImmediately: true)
+        XCTAssertEqual(second.log.summary(.apps, since: base.addingTimeInterval(-3600)).loggedSeconds, 15)
+        second.record(sampleGroups, interval: 15, at: base.addingTimeInterval(30), isWarm: false)
+        second.flush(now: base.addingTimeInterval(30))
+
+        let third = CPUUsageRecorder(directory: directory, calendar: ist, loadImmediately: true)
+        XCTAssertEqual(third.log.summary(.apps, since: base.addingTimeInterval(-3600)).loggedSeconds, 30)
+        let filesBeforeClear = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(filesBeforeClear, ["cpu-usage-2026-11-05.json"])
+
+        let cleared = expectation(description: "clear completes")
+        var didSucceed = false
+        third.clear(now: base) { ok, _ in
+            didSucceed = ok
+            cleared.fulfill()
+        }
+        wait(for: [cleared], timeout: 5)
+        XCTAssertTrue(didSucceed)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
     }
 }

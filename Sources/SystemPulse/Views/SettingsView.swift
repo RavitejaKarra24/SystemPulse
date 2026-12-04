@@ -55,6 +55,9 @@ struct SettingsView: View {
         .navigationSplitViewStyle(.balanced)
         .background(Color(nsColor: .windowBackgroundColor))
         .preferredColorScheme(preferences.appearance.colorScheme)
+        .onChange(of: selectedPane) { _, newValue in
+            if newValue == nil { selectedPane = .general }
+        }
     }
 }
 

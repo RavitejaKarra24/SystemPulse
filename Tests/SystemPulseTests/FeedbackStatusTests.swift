@@ -29,10 +29,11 @@ final class FeedbackStatusTests: XCTestCase {
     @MainActor
     func testFailureRemainsReadablePastOldDismissalDeadline() async throws {
         let fixture = try SettingsPreferencesFixture()
-        let store = MonitorStore(startPolling: false, preferences: fixture.makePreferences())
+        let store = MonitorStore(
+            startPolling: false, preferences: fixture.makePreferences(), toastDismissDuration: 0.1)
         store.showToast("Long failure feedback", isError: true)
         let message = try XCTUnwrap(store.toast)
-        try await Task.sleep(for: .seconds(2.3))
+        try await Task.sleep(for: .milliseconds(160))
         XCTAssertEqual(store.toast?.id, message.id)
         store.dismissToast(id: message.id)
         XCTAssertNil(store.toast)
@@ -41,13 +42,14 @@ final class FeedbackStatusTests: XCTestCase {
     @MainActor
     func testStaleDismissCannotRemoveReplacedStatusAndSuccessCannotExpireLaterFailure() async throws {
         let fixture = try SettingsPreferencesFixture()
-        let store = MonitorStore(startPolling: false, preferences: fixture.makePreferences())
+        let store = MonitorStore(
+            startPolling: false, preferences: fixture.makePreferences(), toastDismissDuration: 0.1)
         store.showToast("First status")
         let old = try XCTUnwrap(store.toast)
         store.showToast("A newer failure", isError: true)
         let current = try XCTUnwrap(store.toast)
         store.dismissToast(id: old.id)
-        try await Task.sleep(for: .seconds(2.3))
+        try await Task.sleep(for: .milliseconds(160))
         XCTAssertEqual(store.toast?.id, current.id)
         store.dismissToast(id: current.id)
         XCTAssertNil(store.toast)
@@ -75,11 +77,12 @@ final class FeedbackStatusTests: XCTestCase {
     @MainActor
     func testSuccessStillClears() async throws {
         let fixture = try SettingsPreferencesFixture()
-        let store = MonitorStore(startPolling: false, preferences: fixture.makePreferences())
+        let store = MonitorStore(
+            startPolling: false, preferences: fixture.makePreferences(), toastDismissDuration: 0.1)
         store.showToast("Transient fixture success")
         for _ in 0..<40 {
             if store.toast == nil { break }
-            try await Task.sleep(for: .milliseconds(100))
+            try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertNil(store.toast)
     }

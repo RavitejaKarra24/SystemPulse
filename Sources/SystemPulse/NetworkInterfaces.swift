@@ -37,6 +37,7 @@ public struct NetworkInterfaceSnapshot: Identifiable, Sendable {
 /// Public, read-only local APIs only: no sockets, DNS, SSID queries or location authorization.
 public enum NetworkInterfaceSampler {
     public static func sample() -> [NetworkInterfaceSnapshot] {
+        let counters64 = sampleCounters64()
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0 else { return [] }
         defer { freeifaddrs(head) }
@@ -51,9 +52,13 @@ public enum NetworkInterfaceSampler {
             guard isPhysicalName(name) else { continue }
             let family = address.pointee.sa_family
             var counters: ByteCounters?
-            if family == UInt8(AF_LINK), let data = entry.ifa_data {
-                let link = data.assumingMemoryBound(to: if_data.self).pointee
-                counters = ByteCounters(first: UInt64(link.ifi_ibytes), second: UInt64(link.ifi_obytes))
+            if family == UInt8(AF_LINK) {
+                if let wide = counters64[name] {
+                    counters = wide
+                } else if let data = entry.ifa_data {
+                    let link = data.assumingMemoryBound(to: if_data.self).pointee
+                    counters = ByteCounters(first: UInt64(link.ifi_ibytes), second: UInt64(link.ifi_obytes))
+                }
             }
             records.append(
                 Record(
@@ -65,9 +70,55 @@ public enum NetworkInterfaceSampler {
         return snapshots(from: records, metadata: interfaceMetadata())
     }
 
+    /// Reads 64-bit `if_data64` counters via `sysctl(NET_RT_IFLIST2)`, avoiding
+    /// `getifaddrs`'s 32-bit `if_data` wraparound at 4 GiB per direction.
+    private static func sampleCounters64() -> [String: ByteCounters] {
+        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
+        var length = 0
+        guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0, length > 0 else { return [:] }
+        var buffer = [UInt8](repeating: 0, count: length)
+        guard sysctl(&mib, UInt32(mib.count), &buffer, &length, nil, 0) == 0, length > 0 else { return [:] }
+
+        var result: [String: ByteCounters] = [:]
+        buffer.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var offset = 0
+            while offset + MemoryLayout<if_msghdr>.size <= length {
+                let hdr = base.advanced(by: offset).assumingMemoryBound(to: if_msghdr.self).pointee
+                let msgLen = Int(hdr.ifm_msglen)
+                guard msgLen > 0, offset + msgLen <= length else { break }
+                if Int32(hdr.ifm_type) == RTM_IFINFO2, offset + MemoryLayout<if_msghdr2>.size <= length {
+                    let msg2 = base.advanced(by: offset).assumingMemoryBound(to: if_msghdr2.self).pointee
+                    let dlOffset = offset + MemoryLayout<if_msghdr2>.size
+                    if (msg2.ifm_addrs & RTA_IFP) != 0, dlOffset + MemoryLayout<sockaddr_dl>.size <= offset + msgLen {
+                        let sdlPtr = base.advanced(by: dlOffset).assumingMemoryBound(to: sockaddr_dl.self)
+                        let nlen = Int(sdlPtr.pointee.sdl_nlen)
+                        let dataOffset = MemoryLayout<sockaddr_dl>.offset(of: \.sdl_data) ?? 8
+                        if nlen > 0, dlOffset + dataOffset + nlen <= offset + msgLen {
+                            let nameBytes = UnsafeBufferPointer(
+                                start: base.advanced(by: dlOffset + dataOffset).assumingMemoryBound(to: UInt8.self),
+                                count: nlen)
+                            let name = String(decoding: nameBytes, as: UTF8.self)
+                            if isPhysicalName(name) {
+                                result[name] = ByteCounters(
+                                    first: msg2.ifm_data.ifi_ibytes,
+                                    second: msg2.ifm_data.ifi_obytes)
+                            }
+                        }
+                    }
+                }
+                offset += msgLen
+            }
+        }
+        return result
+    }
+
     static func isPhysicalName(_ name: String) -> Bool {
-        // Preserve the aggregate's en* scope; exclude bridges, tunnels, loopback and peer-to-peer links.
-        name.hasPrefix("en")
+        // Match numbered physical en* interfaces (en0, en1, ...); exclude bridges, tunnels,
+        // loopback, peer-to-peer links, and non-numeric names like enc0 (IPsec).
+        guard name.hasPrefix("en") else { return false }
+        let suffix = name.dropFirst(2)
+        return !suffix.isEmpty && suffix.allSatisfy(\.isASCII) && suffix.allSatisfy(\.isNumber)
     }
 
     struct Metadata {

@@ -12,22 +12,29 @@ ZIP_PATH="$ROOT_DIR/$APP_NAME.zip"
 
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
-# ditto in CPIO-archive mode preserves symlinks and extended attributes, which
-# `zip` drops; a bundle archived with `zip` fails to launch on Apple silicon
-# because the code signature no longer validates.
-rm -f "$ZIP_PATH"
-ditto -c -k --keepParent "$APP_BUNDLE" "$ZIP_PATH"
-
-# Verify the artifact users actually download, not just the bundle it came from.
+# ditto in PKZip archive mode (-k) preserves symlinks and extended attributes,
+# which `zip` drops; a bundle archived with `zip` fails to launch on Apple
+# silicon because the code signature no longer validates.
+STAGE_DIR="$(mktemp -d "$ROOT_DIR/.${APP_NAME}.zip-stage.XXXXXX")"
 VERIFY_DIR="$(mktemp -d)"
-trap 'rm -rf "$VERIFY_DIR"' EXIT
-ditto -x -k "$ZIP_PATH" "$VERIFY_DIR"
+cleanup() {
+  rm -rf "$STAGE_DIR" "$VERIFY_DIR"
+}
+trap cleanup EXIT
+
+STAGED_ZIP="$STAGE_DIR/$APP_NAME.zip"
+ditto -c -k --keepParent "$APP_BUNDLE" "$STAGED_ZIP"
+
+# Verify the staged artifact users actually download before replacing SystemPulse.zip.
+ditto -x -k "$STAGED_ZIP" "$VERIFY_DIR"
 
 UNPACKED_APP="$VERIFY_DIR/$APP_NAME.app"
 test -x "$UNPACKED_APP/Contents/MacOS/$APP_NAME"
 test -f "$UNPACKED_APP/Contents/Resources/AppIcon.icns"
 plutil -lint "$UNPACKED_APP/Contents/Info.plist"
 codesign --verify --deep --strict --verbose=2 "$UNPACKED_APP"
+
+mv -f "$STAGED_ZIP" "$ZIP_PATH"
 
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$UNPACKED_APP/Contents/Info.plist")"
 BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$UNPACKED_APP/Contents/Info.plist")"

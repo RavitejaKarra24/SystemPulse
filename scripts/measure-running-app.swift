@@ -262,7 +262,7 @@ private func run() throws {
     let attributes = try FileManager.default.attributesOfItem(atPath: parent.path)
     guard args[2].hasPrefix("/"), output.lastPathComponent == "report.json",
         attributes[.type] as? FileAttributeType == .typeDirectory,
-        (attributes[.posixPermissions] as? NSNumber)?.intValue == 0o700,
+        ((attributes[.posixPermissions] as? NSNumber)?.intValue ?? 0) & 0o777 == 0o700,
         !FileManager.default.fileExists(atPath: output.path)
     else { throw ProbeError("Output must be a new report.json in the wrapper's private run directory") }
 

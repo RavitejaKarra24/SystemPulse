@@ -7,7 +7,8 @@ extension MonitorStore {
         let countersFresh = isFresh(latestSampleAt, at: timestamp, within: 15)
         let diskFresh = isFresh(latestHomeDiskSampleAt, at: timestamp, within: 25) && diskTotal > 0
         let powerFresh = isFresh(latestPowerSampleAt, at: timestamp, within: 15)
-        let networkKnown = countersFresh && netInHistory.count >= 2 && networkInterfaces.contains(where: \.isPresent)
+        let networkKnown =
+            countersFresh && hasMeasuredNetworkInterval && networkInterfaces.contains(where: \.isPresent)
         return MenuBarReadings(
             cpuPercent: isFresh(latestCPUSampleAt, at: timestamp, within: 15) && !perCoreCPU.isEmpty ? cpuUsage : nil,
             memoryPercent: isFresh(latestMemorySampleAt, at: timestamp, within: 15) && memoryTotal > 0
@@ -84,10 +85,15 @@ extension MonitorStore {
         return min(100, max(0, available / Double(memoryTotal) * 100))
     }
 
+    /// True when a thermal-state reading was acquired recently.
+    func isThermalFresh(at timestamp: Date = .now) -> Bool {
+        isFresh(latestThermalSampleAt, at: timestamp, within: 15)
+    }
+
     /// Fair or worse thermal state from a recent reading; on a fanless Mac this is
     /// when the chassis is noticeably warm and macOS starts managing heat.
     func isThermallyWarm(at timestamp: Date) -> Bool {
-        isFresh(latestThermalSampleAt, at: timestamp, within: 15)
+        isThermalFresh(at: timestamp)
             && systemInfo.thermalState.rawValue >= ProcessInfo.ThermalState.fair.rawValue
     }
 

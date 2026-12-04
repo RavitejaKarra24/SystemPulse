@@ -3,3 +3,5 @@ lessons.md
 .build/
 dist/
 .DS_Store
+bug_report_gemini.md
+/bug_report_oai.md

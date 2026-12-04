@@ -2,6 +2,7 @@ import SwiftUI
 
 struct CleanupQueueCard: View {
     let store: MonitorStore
+    var preferences: Preferences = .shared
 
     var body: some View {
         if !store.cleanupQueue.isEmpty || store.isPerformingCleanup || !store.cleanupResults.isEmpty {
@@ -15,18 +16,17 @@ struct CleanupQueueCard: View {
                                 .disabled(store.isStoppingCleanup)
                                 .controlSize(.small)
                                 .help("Finish the current filesystem call; skip remaining locations.")
-                        } else {
+                        } else if !store.cleanupQueue.isEmpty {
                             Button("Clear") { store.clearCleanupQueue() }
                                 .controlSize(.small)
-                                .disabled(store.cleanupQueue.isEmpty)
                         }
                     }
-                    Text(
-                        "\(store.cleanupQueue.count) queued · \(ByteFormatter.format(CleanupQueue.totalBytes(store.cleanupQueue))) logical size, not guaranteed recovery. Nothing moves until you review and confirm."
-                    )
-                    .font(Theme.captionFont).foregroundStyle(Theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
                     if !store.cleanupQueue.isEmpty {
+                        Text(
+                            "\(store.cleanupQueue.count) queued · \(ByteFormatter.formatStorage(CleanupQueue.totalBytes(store.cleanupQueue))) logical size, not guaranteed recovery. Nothing moves until you review and confirm."
+                        )
+                        .font(Theme.captionFont).foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                         ScrollView {
                             VStack(spacing: 8) {
                                 ForEach(store.cleanupQueue) { item in
@@ -41,17 +41,23 @@ struct CleanupQueueCard: View {
                                             store.removeQueuedCleanupItem(item.id)
                                         } label: {
                                             Image(systemName: "minus.circle")
+                                                .frame(width: 24, height: 24)
+                                                .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
+                                        .accessibilityLabel("Remove \(item.name) from queue")
+                                        .accessibleControlFocus(cornerRadius: 6)
                                         .disabled(store.isPerformingCleanup)
                                     }
                                 }
                             }
                         }
                         .frame(maxHeight: min(CGFloat(store.cleanupQueue.count) * 40, 160))
-                        Button("Review Queue…") { CleanupReviewWindowController.shared.present(store: store) }
-                            .buttonStyle(.bordered)
-                            .disabled(store.cleanupIsBlocked)
+                        Button("Review Queue…") {
+                            CleanupReviewWindowController.shared.present(store: store, preferences: preferences)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(store.cleanupIsBlocked)
                     }
                     if store.isPerformingCleanup {
                         ProgressView("Processing reviewed locations…")
@@ -99,16 +105,22 @@ struct CleanupResultsView: View {
 struct CleanupReviewView: View {
     let store: MonitorStore
     let review: CleanupReview
+    var preferences: Preferences = .shared
     let onClose: () -> Void
     @State private var confirmation = false
 
     private var isThisRun: Bool { store.cleanupRunID == review.id }
+    private var locationCountLabel: String {
+        review.items.count == 1 ? "1 location" : "\(review.items.count) locations"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Review cleanup").font(.title2.weight(.semibold))
-            Text("\(review.items.count) locations · \(ByteFormatter.format(review.logicalBytes)) measured logical size")
-                .font(.headline)
+            Text(
+                "\(locationCountLabel) · \(ByteFormatter.formatStorage(review.logicalBytes)) measured logical size"
+            )
+            .font(.headline)
             Text(
                 "Quit apps using these locations first. Cache data may need to be rebuilt or downloaded. Measurements are not guaranteed physical space recovery. SystemPulse uses Trash only, never permanent deletion or privilege escalation."
             )
@@ -163,7 +175,8 @@ struct CleanupReviewView: View {
         }
         .padding(24)
         .frame(minWidth: 500, minHeight: 620)
-        .alert("Move \(review.items.count) reviewed locations to Trash?", isPresented: $confirmation) {
+        .preferredColorScheme(preferences.appearance.colorScheme)
+        .alert("Move \(locationCountLabel) to Trash?", isPresented: $confirmation) {
             Button("Move to Trash", role: .destructive) {
                 if !store.confirmCleanup(review) {
                     store.showToast("Cleanup review expired or a location changed", isError: true)

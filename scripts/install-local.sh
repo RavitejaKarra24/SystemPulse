@@ -6,6 +6,11 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="SystemPulse"
 SOURCE_APP="$ROOT_DIR/dist/$APP_NAME.app"
+
+if [[ -z "${HOME:-}" || "$HOME" != /* ]]; then
+  echo "HOME must be a non-empty absolute path. The installed app was not changed." >&2
+  exit 1
+fi
 DESTINATION_DIR="$HOME/Applications"
 DESTINATION_APP="$DESTINATION_DIR/$APP_NAME.app"
 
@@ -17,7 +22,7 @@ fi
 # A termination signal bypasses the application's normal-Quit cleanup drain.
 # Never interrupt a Trash call or replace the executable of a live process.
 set +e
-pgrep -x "$APP_NAME" >/dev/null
+pgrep -u "$EUID" -x "$APP_NAME" >/dev/null
 process_status=$?
 set -e
 case "$process_status" in
@@ -39,11 +44,33 @@ plutil -lint "$SOURCE_APP/Contents/Info.plist"
 codesign --verify --deep --strict --verbose=2 "$SOURCE_APP"
 
 mkdir -p "$DESTINATION_DIR"
-rm -rf "$DESTINATION_APP"
-ditto "$SOURCE_APP" "$DESTINATION_APP"
+STAGE_DIR="$(mktemp -d "$DESTINATION_DIR/.${APP_NAME}.stage.XXXXXX")"
+STAGED_APP="$STAGE_DIR/$APP_NAME.app"
+BACKUP_DIR=''
+cleanup() {
+  [[ -n "$STAGE_DIR" && -d "$STAGE_DIR" ]] && rm -rf "$STAGE_DIR"
+  [[ -n "$BACKUP_DIR" && -d "$BACKUP_DIR" ]] && rm -rf "$BACKUP_DIR"
+}
+trap cleanup EXIT
+
+ditto "$SOURCE_APP" "$STAGED_APP"
 
 # Preserve quarantine attributes; installation must not bypass Gatekeeper.
-plutil -lint "$DESTINATION_APP/Contents/Info.plist"
-codesign --verify --deep --strict --verbose=2 "$DESTINATION_APP"
+# Verify the staged copy before touching the existing installation.
+plutil -lint "$STAGED_APP/Contents/Info.plist"
+codesign --verify --deep --strict --verbose=2 "$STAGED_APP"
+
+if [[ -e "$DESTINATION_APP" || -L "$DESTINATION_APP" ]]; then
+  BACKUP_DIR="$(mktemp -d "$DESTINATION_DIR/.${APP_NAME}.backup.XXXXXX")"
+  mv "$DESTINATION_APP" "$BACKUP_DIR/$APP_NAME.app"
+fi
+
+if ! mv "$STAGED_APP" "$DESTINATION_APP"; then
+  if [[ -n "$BACKUP_DIR" && ( -e "$BACKUP_DIR/$APP_NAME.app" || -L "$BACKUP_DIR/$APP_NAME.app" ) ]]; then
+    mv "$BACKUP_DIR/$APP_NAME.app" "$DESTINATION_APP" || true
+  fi
+  echo "Failed to swap staged bundle into $DESTINATION_APP. Previous installation restored." >&2
+  exit 1
+fi
 
 echo "Installed $DESTINATION_APP"

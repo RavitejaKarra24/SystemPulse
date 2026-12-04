@@ -343,7 +343,10 @@ final class PresentationSmokeTests: XCTestCase {
 
     @MainActor
     private func fixtureStore() -> MonitorStore {
-        let store = MonitorStore(startPolling: false)
+        let suite = "SystemPulse.PresentationSmoke.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let store = MonitorStore(startPolling: false, preferences: Preferences(defaults: defaults))
         let wave = (0..<60).map { index in 22 + 12 * sin(Double(index) * 0.3) + Double(index % 7) }
         store.cpuUsage = wave.last ?? 0
         store.cpuPeak = 52

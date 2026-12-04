@@ -37,7 +37,10 @@ def manifest(bundle):
 def verify(source_plist, archive_app, comparison_apps):
     with source_plist.open("rb") as stream:
         expected = plistlib.load(stream)
-    with (archive_app / "Contents/Info.plist").open("rb") as stream:
+    archive_plist = archive_app / "Contents/Info.plist"
+    if archive_plist.is_symlink() or not archive_plist.is_file():
+        raise ValueError(f"Missing regular Info.plist: {archive_plist}")
+    with archive_plist.open("rb") as stream:
         actual = plistlib.load(stream)
     if expected != actual:
         keys = sorted(
@@ -56,7 +59,15 @@ def verify(source_plist, archive_app, comparison_apps):
     ):
         raise ValueError("Invalid CFBundleExecutable")
     executable = archive_app / "Contents/MacOS" / executable_name
-    icon = archive_app / "Contents/Resources/AppIcon.icns"
+    icon_entry = expected.get("CFBundleIconFile", "AppIcon")
+    if (
+        not isinstance(icon_entry, str)
+        or not icon_entry
+        or Path(icon_entry).name != icon_entry
+    ):
+        raise ValueError("Invalid CFBundleIconFile")
+    icon_name = icon_entry if icon_entry.endswith(".icns") else f"{icon_entry}.icns"
+    icon = archive_app / "Contents/Resources" / icon_name
     if (
         executable.is_symlink()
         or not executable.is_file()
@@ -65,6 +76,10 @@ def verify(source_plist, archive_app, comparison_apps):
         raise ValueError(f"Missing regular executable: {executable}")
     if icon.is_symlink() or not icon.is_file():
         raise ValueError(f"Missing regular icon: {icon}")
+    source_icon = source_plist.parent / icon_name
+    if source_icon.is_file() and not source_icon.is_symlink():
+        if icon.read_bytes() != source_icon.read_bytes():
+            raise ValueError(f"Archive icon differs from {source_icon}")
     archived = manifest(archive_app)
     for bundle in comparison_apps:
         other = manifest(bundle)

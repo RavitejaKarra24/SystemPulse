@@ -10,7 +10,8 @@ final class CleanupReviewWindowController: NSObject, NSWindowDelegate {
     private var store: MonitorStore?
     private var review: CleanupReview?
 
-    func present(store: MonitorStore) {
+    func present(store: MonitorStore, preferences: Preferences? = nil) {
+        let preferences = preferences ?? .shared
         if self.store === store, let review,
             (store.isPerformingCleanup && store.cleanupRunID == review.id) || store.canConfirmCleanup(review)
         {
@@ -25,9 +26,10 @@ final class CleanupReviewWindowController: NSObject, NSWindowDelegate {
         }
         self.store = store
         self.review = review
-        let content = CleanupReviewView(store: store, review: review, onClose: { [weak self] in self?.close() })
+        let content = CleanupReviewView(
+            store: store, review: review, preferences: preferences, onClose: { [weak self] in self?.close() })
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 630),
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 640),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Review Cleanup — SystemPulse"
         window.isReleasedWhenClosed = false

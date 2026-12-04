@@ -42,6 +42,6 @@ enum PanelKeyboardPolicy {
     }
 
     @MainActor
-    static var textResponderIsActive: Bool { isTextResponder(NSApp.keyWindow?.firstResponder) }
+    static var textResponderIsActive: Bool { isTextResponder(NSApp?.keyWindow?.firstResponder) }
 
 }

@@ -19,7 +19,8 @@ cd "$ROOT_DIR"
 # only accept native/xcode; newer standalone toolchains can fail looking for
 # xcbuild. Detect instead of pinning one engine.
 build_args=(-c release)
-if swift build --help 2>/dev/null | grep -q "swiftbuild"; then
+build_help="$(swift build --help 2>/dev/null || true)"
+if [[ "$build_help" == *"swiftbuild"* ]]; then
   build_args=(--build-system swiftbuild "${build_args[@]}")
 fi
 swift build "${build_args[@]}"
@@ -56,16 +57,18 @@ while IFS= read -r -d '' source_bundle; do
   else
     mkdir -p "$destination_bundle/Contents/Resources"
     ditto "$source_bundle" "$destination_bundle/Contents/Resources"
-    cat > "$destination_bundle/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleIdentifier</key><string>local.systempulse.resources.$(basename "$source_bundle" .bundle)</string>
-  <key>CFBundlePackageType</key><string>BNDL</string>
-  <key>CFBundleVersion</key><string>1</string>
-</dict></plist>
-PLIST
+    bundle_id_suffix="$(basename "$source_bundle" .bundle | tr -cs 'A-Za-z0-9.-' '-' | sed 's/^-*//; s/-*$//')"
+    bundle_id="local.systempulse.resources.${bundle_id_suffix:-bundle}"
+    python3 -c 'import plistlib, sys
+data = {
+    "CFBundleDevelopmentRegion": "en",
+    "CFBundleIdentifier": sys.argv[1],
+    "CFBundlePackageType": "BNDL",
+    "CFBundleVersion": "1",
+}
+with open(sys.argv[2], "wb") as f:
+    plistlib.dump(data, f)
+' "$bundle_id" "$destination_bundle/Contents/Info.plist"
   fi
 done < <(find "$bin_dir" -maxdepth 1 -type d -name '*.bundle' -print0)
 

@@ -1,17 +1,28 @@
 import AppKit
 import Foundation
 
-/// Thread-safe, session-only process icon cache with a strict entry-count bound.
-/// The lock protects both the images and their least-recently-used ordering;
-/// callers must not mutate an image after sharing it through this cache.
-/// Entry count is not a byte/footprint budget for NSImage representations.
+/// Thread-safe, session-only process icon cache with O(1) LRU eviction and a strict entry-count bound.
+/// Callers must not mutate an image after sharing it through this cache.
 final class IconCache: @unchecked Sendable {
     static let defaultCapacity = 512
     static let shared = IconCache()
 
+    private final class Node {
+        let key: String
+        var image: NSImage
+        var prev: Node?
+        var next: Node?
+
+        init(key: String, image: NSImage) {
+            self.key = key
+            self.image = image
+        }
+    }
+
     let capacity: Int
-    private var cache: [String: NSImage] = [:]
-    private var recency: [String] = []
+    private var nodes: [String: Node] = [:]
+    private var head: Node?  // Least recently used
+    private var tail: Node?  // Most recently used
     private let lock = NSLock()
 
     init(capacity: Int = IconCache.defaultCapacity) {
@@ -19,41 +30,78 @@ final class IconCache: @unchecked Sendable {
     }
 
     var count: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return cache.count
+        lock.withLock { nodes.count }
     }
 
     func get(_ key: String) -> NSImage? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let image = cache[key] else { return nil }
-        markRecentlyUsed(key)
-        return image
+        lock.withLock {
+            guard let node = nodes[key] else { return nil }
+            moveToTail(node)
+            return node.image
+        }
     }
 
     func set(_ image: NSImage, for key: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard capacity > 0 else { return }
-        if cache[key] == nil, cache.count == capacity {
-            let oldest = recency.removeFirst()
-            cache.removeValue(forKey: oldest)
+        lock.withLock {
+            guard capacity > 0 else { return }
+            if let existing = nodes[key] {
+                existing.image = image
+                moveToTail(existing)
+                return
+            }
+            if nodes.count == capacity, let oldest = head {
+                removeNode(oldest)
+                nodes.removeValue(forKey: oldest.key)
+            }
+            let node = Node(key: key, image: image)
+            appendToTail(node)
+            nodes[key] = node
         }
-        cache[key] = image
-        markRecentlyUsed(key)
     }
 
     func clear() {
-        lock.lock()
-        defer { lock.unlock() }
-        cache.removeAll()
-        recency.removeAll()
+        lock.withLock {
+            var cursor = head
+            while let current = cursor {
+                cursor = current.next
+                current.prev = nil
+                current.next = nil
+            }
+            head = nil
+            tail = nil
+            nodes.removeAll()
+        }
     }
 
-    /// Called only while holding the lock; linear work is bounded by capacity.
-    private func markRecentlyUsed(_ key: String) {
-        if let index = recency.firstIndex(of: key) { recency.remove(at: index) }
-        recency.append(key)
+    private func appendToTail(_ node: Node) {
+        node.prev = tail
+        node.next = nil
+        if let tail {
+            tail.next = node
+        } else {
+            head = node
+        }
+        tail = node
+    }
+
+    private func removeNode(_ node: Node) {
+        if let prev = node.prev {
+            prev.next = node.next
+        } else {
+            head = node.next
+        }
+        if let next = node.next {
+            next.prev = node.prev
+        } else {
+            tail = node.prev
+        }
+        node.prev = nil
+        node.next = nil
+    }
+
+    private func moveToTail(_ node: Node) {
+        guard tail !== node else { return }
+        removeNode(node)
+        appendToTail(node)
     }
 }

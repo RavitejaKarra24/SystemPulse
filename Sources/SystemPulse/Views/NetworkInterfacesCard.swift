@@ -47,6 +47,7 @@ struct NetworkInterfacesCard: View {
                                 compactRow(interface)
                             }
                             .buttonStyle(.plain)
+                            .accessibleControlFocus(cornerRadius: 6)
                             .help("Inspect \(interface.displayName) throughput and local addresses")
                         } else {
                             NetworkInterfaceDetails(reading: interface)

@@ -36,14 +36,17 @@ struct OverviewView: View {
                 }
                 if preferences.isModuleVisible(.network) {
                     metricTile(
-                        .network, value: store.netInHistory.count < 2 ? "—" : ByteFormatter.formatRate(store.netInRate),
-                        detail: "↓ Download · ↑ \(ByteFormatter.formatRate(store.netOutRate))",
+                        .network,
+                        value: !store.hasMeasuredNetworkInterval ? "—" : ByteFormatter.formatRate(store.netInRate),
+                        detail: store.hasMeasuredNetworkInterval
+                            ? "↓ Download · ↑ \(ByteFormatter.formatRate(store.netOutRate))"
+                            : "Waiting for a measured interval",
                         history: store.netInHistory, ceiling: nil)
                 }
                 if preferences.isModuleVisible(.disk) {
                     metricTile(
-                        .disk, value: store.diskTotal == 0 ? "—" : ByteFormatter.format(store.diskFree),
-                        detail: "Available on home volume", history: store.diskReadHistory, ceiling: nil)
+                        .disk, value: store.diskTotal == 0 ? "—" : ByteFormatter.formatStorage(store.diskFree),
+                        detail: "Available on home volume", history: [], ceiling: nil)
                 }
             }
 
@@ -53,8 +56,8 @@ struct OverviewView: View {
                 } label: {
                     GlassCard(padding: 14) {
                         HStack(spacing: 10) {
-                            Image(systemName: store.power.hasBattery ? "battery.100percent" : "powerplug")
-                                .foregroundStyle(Theme.accentGreen)
+                            Image(systemName: powerIcon)
+                                .foregroundStyle(powerAccent)
                                 .font(.title3)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("Power").font(.headline).foregroundStyle(Theme.textPrimary)
@@ -74,6 +77,7 @@ struct OverviewView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibleControlFocus(cornerRadius: Theme.cardCorner)
             }
 
             if preferences.showInsights {
@@ -88,9 +92,11 @@ struct OverviewView: View {
                     Divider()
                     signalRow(
                         "Memory headroom",
-                        value: store.memoryTotal == 0
+                        value: !store.memoryBreakdown.hasReading
                             ? "Sampling…" : "\(store.memoryBreakdown.pressure.rawValue) · estimate",
-                        icon: "memorychip", color: Theme.pressureColor(store.memoryBreakdown.pressure))
+                        icon: "memorychip",
+                        color: store.memoryBreakdown.hasReading
+                            ? Theme.pressureColor(store.memoryBreakdown.pressure) : Theme.textSecondary)
                     if store.topProcessName != "—", preferences.isModuleVisible(.cpu) {
                         Divider()
                         Button {
@@ -99,8 +105,10 @@ struct OverviewView: View {
                             signalRow(
                                 "Top CPU consumer", value: store.topProcessName, icon: "cpu", color: Theme.textSecondary
                             )
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibleControlFocus(cornerRadius: 6)
                         .help("See the apps using the most CPU")
                     }
                 }
@@ -117,24 +125,52 @@ struct OverviewView: View {
         }
     }
 
+    private var powerIcon: String {
+        guard store.power.hasBattery else { return "powerplug" }
+        if store.power.isCharging { return "battery.100percent.bolt" }
+        guard store.power.hasChargeReading else { return "battery.0percent" }
+        switch store.power.chargePercent {
+        case 88...: return "battery.100percent"
+        case 63...: return "battery.75percent"
+        case 38...: return "battery.50percent"
+        case 13...: return "battery.25percent"
+        default: return "battery.0percent"
+        }
+    }
+
+    private var powerAccent: Color {
+        guard store.power.hasBattery else {
+            return store.power.isPluggedIn ? Theme.accentGreen : Theme.textSecondary
+        }
+        guard store.power.hasChargeReading else { return Theme.textSecondary }
+        if store.power.isCharging || store.power.isPluggedIn { return Theme.accentGreen }
+        if store.power.chargePercent <= 10 { return Theme.accentRed }
+        if store.power.chargePercent <= 20 { return Theme.accentOrange }
+        return Theme.accentGreen
+    }
+
     private var powerDetail: String {
         if store.power.hasBattery { return store.power.timeRemainingFormatted }
         return store.power.isPluggedIn ? "No internal battery" : "Power details unavailable"
     }
 
+    private var hasThermalReading: Bool {
+        store.isThermalFresh() || store.systemInfo.uptime > 0
+    }
+
     private var thermalLabel: String {
-        guard store.systemInfo.uptime > 0 else { return "Sampling…" }
+        guard hasThermalReading else { return "Sampling…" }
         switch store.systemInfo.thermalState {
         case .nominal: return "Nominal"
         case .fair: return "Warm"
-        case .serious: return "High"
+        case .serious: return "Serious"
         case .critical: return "Critical"
         @unknown default: return "Unavailable"
         }
     }
 
     private var thermalColor: Color {
-        guard store.systemInfo.uptime > 0 else { return Theme.textSecondary }
+        guard hasThermalReading else { return Theme.textSecondary }
         switch store.systemInfo.thermalState {
         case .nominal: return Theme.accentGreen
         case .fair: return Theme.accentOrange

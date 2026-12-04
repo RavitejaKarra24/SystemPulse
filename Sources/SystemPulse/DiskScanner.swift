@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 /// Scans well-known cache / support directories and produces categorized,
@@ -40,7 +41,7 @@ enum DiskScanner {
         let devNote = "Regenerated automatically by developer tools on next build/run."
         let appNote =
             "Application data may include documents, databases, and settings. Review in Finder; cleanup is disabled."
-        let sysNote = "Safe to clear; macOS and apps will recreate what they still need."
+        let sysNote = "macOS and apps will recreate what they still need."
         let containerNote = "Container/image data. Only delete if you know you don't need it."
 
         var specs: [Spec] = [
@@ -165,6 +166,14 @@ enum DiskScanner {
                     if entry.hasPrefix("com.apple.") || entry == "CloudKit" { continue }
                     // Skip huge/system-ish folders we already cover elsewhere
                     if entry == "MobileSync" || entry == "CallHistoryDB" { continue }
+                    // Classify discovery candidates: ordinary files are not cache folders and must not
+                    // mark the entire scan partial/read-only.
+                    let entryURL = URL(fileURLWithPath: full)
+                    if let values = try? entryURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                        values.isDirectory != true, values.isSymbolicLink != true
+                    {
+                        continue
+                    }
                     specs.append(
                         Spec(
                             categoryId: "applications", categoryName: "Applications", categoryIcon: "app.badge.fill",
@@ -200,25 +209,34 @@ enum DiskScanner {
                     currentPath: spec.path,
                     categories: sortedCategories(categories),
                     progress: progress,
-                    isComplete: false
+                    isComplete: false,
+                    skippedLocationCount: skippedLocationCount
                 ))
 
+            let specURL = URL(fileURLWithPath: spec.path)
             // Never follow a symlink substituted for a scan root/ancestor.
-            guard isUnredirectedDirectory(URL(fileURLWithPath: spec.path), home: homeURL) else {
-                // Absent optional tools are expected, not failed measurements.
-                if !isMissingLocation(URL(fileURLWithPath: spec.path)) { skippedLocationCount += 1 }
+            guard isUnredirectedDirectory(specURL, home: homeURL) else {
+                // Absent optional tools and redirected/unreadable read-only informational roots
+                // must not poison unrelated safe cache locations.
+                if spec.safe && !isMissingLocation(specURL) { skippedLocationCount += 1 }
                 continue
             }
+            let identity = fileIdentity(at: specURL)
             let measurement = directorySize(at: spec.path, isCancelled: isCancelled) { currentFile in
                 onUpdate(
                     ScanUpdate(
                         currentPath: currentFile,
                         categories: sortedCategories(categories),
                         progress: progress,
-                        isComplete: false
+                        isComplete: false,
+                        skippedLocationCount: skippedLocationCount
                     ))
             }
-            skippedLocationCount += measurement.skippedLocationCount
+            // Informational read-only locations (e.g. TCC-protected ~/.Trash or Application Support
+            // folders) can never be deleted; permission errors there must not lock out safe caches.
+            if spec.safe {
+                skippedLocationCount += measurement.skippedLocationCount
+            }
             guard !measurement.isCancelled, !isCancelled() else { break }
             let bytes = measurement.bytes
             let fileCount = measurement.fileCount
@@ -233,7 +251,9 @@ enum DiskScanner {
                 isDirectory: true,
                 categoryName: spec.categoryName,
                 safeToDelete: spec.safe,
-                safetyNote: spec.note
+                safetyNote: spec.note,
+                fileIdentity: identity,
+                isIncomplete: measurement.skippedLocationCount > 0
             )
 
             var cat =
@@ -246,7 +266,7 @@ enum DiskScanner {
                     items: []
                 )
             cat.items.append(item)
-            cat.bytes += bytes
+            cat.bytes = CleanupQueue.totalBytes(cat.items)
             categories[spec.categoryId] = cat
 
             onUpdate(
@@ -254,7 +274,8 @@ enum DiskScanner {
                     currentPath: spec.path,
                     categories: sortedCategories(categories),
                     progress: Double(index + 1) / Double(totalSpecs),
-                    isComplete: false
+                    isComplete: false,
+                    skippedLocationCount: skippedLocationCount
                 ))
         }
 
@@ -375,10 +396,16 @@ enum DiskScanner {
             )
         else { return (0, 0, 1, isCancelled()) }
 
+        let resourceKeys: Set<URLResourceKey> =
+            expectedRoot == nil
+            ? [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey]
+            : [.fileSizeKey, .fileAllocatedSizeKey, .isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey]
+
         var total: UInt64 = 0
         var fileCount = 0
         var counter = 0
         var lastProgressUptime: TimeInterval?
+        let canonicalPrefix = canonicalRoot + "/"
         for case let fileURL as URL in enumerator {
             guard !isCancelled() else { return (total, fileCount, skippedLocationCount, true) }
             counter += 1
@@ -392,20 +419,25 @@ enum DiskScanner {
             }
             guard !isCancelled() else { return (total, fileCount, skippedLocationCount, true) }
             do {
-                let values = try fileURL.resourceValues(forKeys: [
-                    .fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey,
-                ])
+                let values = try fileURL.resourceValues(forKeys: resourceKeys)
                 // Foundation does not descend into symlinks. Calling
                 // skipDescendants on a link leaf can suppress unrelated siblings.
                 if values.isSymbolicLink == true { continue }
-                let resolved = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
-                guard resolved.hasPrefix(canonicalRoot + "/") else {
-                    skippedLocationCount += 1
-                    if values.isDirectory == true { enumerator.skipDescendants() }
+                if values.isDirectory == true {
+                    // Revalidate symlink containment at directory boundaries instead of calling
+                    // realpath() on every single regular file inside an already-verified tree.
+                    let resolved = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
+                    guard resolved.hasPrefix(canonicalPrefix) else {
+                        skippedLocationCount += 1
+                        enumerator.skipDescendants()
+                        continue
+                    }
+                    onEntry(fileURL, true, 0, nil)
                     continue
                 }
-                if values.isDirectory == true {
-                    onEntry(fileURL, true, 0, nil)
+                let lexical = fileURL.standardizedFileURL.path
+                guard lexical.hasPrefix(canonicalPrefix) else {
+                    skippedLocationCount += 1
                     continue
                 }
                 guard values.isRegularFile == true else { continue }
@@ -420,9 +452,7 @@ enum DiskScanner {
                 }
                 total = sum.partialValue
                 fileCount += 1
-                let allocated =
-                    expectedRoot == nil
-                    ? nil : (try? fileURL.resourceValues(forKeys: [.fileAllocatedSizeKey]))?.fileAllocatedSize
+                let allocated = expectedRoot == nil ? nil : values.fileAllocatedSize
                 onEntry(fileURL, false, UInt64(size), allocated.flatMap { $0 >= 0 ? UInt64($0) : nil })
             } catch {
                 skippedLocationCount += 1
@@ -438,10 +468,19 @@ enum DiskScanner {
         NSWorkspace.shared.selectFile(path, inFileViewerRootedAtPath: "")
     }
 
+    /// Captures `(st_dev, st_ino)` via `lstat` without following symlinks so cleanup
+    /// execution can reject directories replaced at the same path since scan time.
+    static func fileIdentity(at url: URL) -> FileIdentity? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return nil }
+        return FileIdentity(device: UInt64(bitPattern: Int64(info.st_dev)), inode: UInt64(info.st_ino))
+    }
+
     /// Only measured cache roots are eligible. Safety labels alone are not
-    /// authorization: forged paths, ancestors, support data, and links fail closed.
+    /// authorization: forged paths, ancestors, support data, links, incomplete measurements,
+    /// and same-path replacements fail closed.
     static func canDelete(_ item: DiskItem, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
-        guard item.safeToDelete, item.isDirectory, item.id == item.path,
+        guard item.safeToDelete, !item.isIncomplete, item.isDirectory, item.id == item.path,
             item.path.hasPrefix("/"), !item.path.contains("\0")
         else { return false }
         let url = URL(fileURLWithPath: item.path)
@@ -459,7 +498,11 @@ enum DiskScanner {
             parts.count == 3 && parts[0] == "Library" && parts[1] == "Caches"
             && !parts[2].hasPrefix(".")
         guard knownCaches.contains(relative) || cacheChild else { return false }
-        return isUnredirectedDirectory(url, home: home)
+        guard isUnredirectedDirectory(url, home: home) else { return false }
+        if let expectedIdentity = item.fileIdentity {
+            guard fileIdentity(at: url) == expectedIdentity else { return false }
+        }
+        return true
     }
 
     private static func isMissingLocation(_ url: URL) -> Bool {

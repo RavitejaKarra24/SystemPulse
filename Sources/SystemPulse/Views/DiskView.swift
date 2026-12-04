@@ -20,7 +20,7 @@ struct DiskGaugeCard: View {
         return CGFloat(Double(usedCapacity) / Double(totalCapacity))
     }
     private func capacityLabel(_ bytes: UInt64?) -> String {
-        bytes.map(ByteFormatter.format) ?? "Unavailable"
+        bytes.map(ByteFormatter.formatStorage) ?? "Unavailable"
     }
 
     var body: some View {
@@ -81,7 +81,7 @@ struct DiskGaugeCard: View {
 
 struct ScanStatusBar: View {
     let store: MonitorStore
-    @State private var folderSelection = FolderSelectionSession.shared
+    private var folderSelection: FolderSelectionSession { FolderSelectionSession.shared }
 
     private var progress: Double {
         guard store.scanProgress.isFinite else { return 0 }
@@ -191,7 +191,7 @@ struct ScanStatusBar: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(
                             store.lastScanCancelled
-                                ? "Scan stopped" : (store.scanResultsArePartial ? "Partial scan" : "Scan Complete")
+                                ? "Scan Stopped" : (store.scanResultsArePartial ? "Partial Scan" : "Scan Complete")
                         )
                         .font(Theme.rowNameFont)
                         .foregroundStyle(Theme.textPrimary)
@@ -210,6 +210,8 @@ struct ScanStatusBar: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Scan again")
+                    .accessibleControlFocus(cornerRadius: 6)
                     .help("Scan again")
                     .disabled(store.pollingState == .stopped || store.isPerformingCleanup)
                 }
@@ -232,6 +234,7 @@ struct ScanStatusBar: View {
                     .background(insetCapsule)
                 }
                 .buttonStyle(.plain)
+                .accessibleControlFocus(cornerRadius: 14)
                 .disabled(store.pollingState == .stopped || store.isPerformingCleanup)
             }
         }
@@ -240,17 +243,21 @@ struct ScanStatusBar: View {
 
     private var scanSummary: String {
         if store.scanSkippedLocationCount > 0 {
-            return "\(store.scanSkippedLocationCount) locations could not be measured · results are read-only"
+            let locations =
+                store.scanSkippedLocationCount == 1
+                ? "1 location" : "\(store.scanSkippedLocationCount) locations"
+            return "\(locations) could not be measured · results are read-only"
         }
         if store.lastScanCancelled { return "Partial results only · cleanup is disabled" }
         if store.scanScope.isReadOnly {
             let bytes = store.diskCategories.first?.bytes ?? 0
             let files = store.diskCategories.first?.items.first?.fileCount ?? 0
-            return "\(ByteFormatter.format(bytes)) observed · \(files) files · read-only"
+            let fileLabel = files == 1 ? "1 file" : "\(files) files"
+            return "\(ByteFormatter.formatStorage(bytes)) observed · \(fileLabel) · read-only"
         }
         return store.diskCategories.isEmpty
             ? "No cleanup items in the current results."
-            : "\(ByteFormatter.format(store.reclaimableBytes)) in eligible cache locations"
+            : "\(ByteFormatter.formatStorage(store.reclaimableBytes)) in eligible cache locations"
     }
 
     private var insetCapsule: some View {
@@ -390,6 +397,10 @@ struct DiskCategoryListCard: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibleControlFocus(cornerRadius: 8)
+                .accessibilityLabel(
+                    "\(category.name), \(category.sizeFormatted), \(expanded.contains(category.id) ? "expanded" : "collapsed")"
+                )
             }
             .padding(.vertical, 8)
             .padding(.horizontal, 6)
@@ -423,7 +434,7 @@ struct DiskCategoryListCard: View {
                             .foregroundStyle(Theme.textPrimary)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        Text("\(item.fileCount) files")
+                        Text(item.fileCount == 1 ? "1 file" : "\(item.fileCount) files")
                             .font(Theme.smallCaption)
                             .foregroundStyle(Theme.textTertiary)
                     }
@@ -438,17 +449,22 @@ struct DiskCategoryListCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibleControlFocus(cornerRadius: 6)
 
+            let isQueued = store.cleanupQueue.contains(item)
+            let canClean = !store.cleanupIsBlocked && item.safeToDelete && !item.isIncomplete
             Button {
                 _ = store.queueCleanupItem(item)
             } label: {
-                Image(systemName: store.cleanupQueue.contains(item) ? "checkmark.circle.fill" : "plus.circle")
+                Image(systemName: isQueued ? "checkmark.circle.fill" : "plus.circle")
                     .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(store.cleanupIsBlocked || !item.safeToDelete || store.cleanupQueue.contains(item))
-            .help("Queue for itemized review; nothing is moved yet.")
+            .accessibilityLabel(isQueued ? "\(item.name) queued for cleanup" : "Queue \(item.name) for cleanup")
+            .accessibleControlFocus(cornerRadius: 6)
+            .disabled(!canClean || isQueued)
+            .help(isQueued ? "Queued for cleanup review" : "Queue for itemized review; nothing is moved yet.")
 
             Button(role: .destructive) {
                 pendingTrashItem = store.prepareDiskTrashReview(item)
@@ -460,11 +476,13 @@ struct DiskCategoryListCard: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(store.cleanupIsBlocked || !item.safeToDelete)
+            .accessibilityLabel("Move \(item.name) to Trash")
+            .accessibleControlFocus(cornerRadius: 6)
+            .disabled(!canClean)
             .help(
                 store.scanScope.isReadOnly
                     ? "Folder inventory is read-only"
-                    : store.scanResultsArePartial
+                    : store.scanResultsArePartial || item.isIncomplete
                         ? "Partial scan results are read-only"
                         : (item.safeToDelete ? "Move to Trash" : "Protected data · review in Finder")
             )
@@ -477,11 +495,13 @@ struct DiskCategoryListCard: View {
             Button("Show in Finder") { store.revealInFinder(path: item.path) }
             Divider()
             Button("Add to Cleanup Queue") { _ = store.queueCleanupItem(item) }
-                .disabled(store.cleanupIsBlocked || !item.safeToDelete || store.cleanupQueue.contains(item))
+                .disabled(
+                    store.cleanupIsBlocked || !item.safeToDelete || item.isIncomplete
+                        || store.cleanupQueue.contains(item))
             Button("Move to Trash…", role: .destructive) {
                 pendingTrashItem = store.prepareDiskTrashReview(item)
             }
-            .disabled(store.cleanupIsBlocked || !item.safeToDelete)
+            .disabled(store.cleanupIsBlocked || !item.safeToDelete || item.isIncomplete)
         }
     }
 }
@@ -504,7 +524,7 @@ struct DiskTrashConfirmation: ViewModifier {
             Button("Move to Trash", role: .destructive) {
                 onConfirm(item)
             }
-            .disabled(cleanupIsBlocked || !item.item.safeToDelete)
+            .disabled(cleanupIsBlocked || !item.item.safeToDelete || item.item.isIncomplete)
             .keyboardShortcut(DestructiveConfirmationKeyboard.destructiveShortcut)
             Button("Cancel", role: .cancel) {}
                 .keyboardShortcut(DestructiveConfirmationKeyboard.cancelShortcut)

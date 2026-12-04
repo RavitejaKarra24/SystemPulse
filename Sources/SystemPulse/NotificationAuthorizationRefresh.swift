@@ -5,11 +5,29 @@ import Foundation
 final class NotificationAuthorizationRefresh {
     static let interval: TimeInterval = 60
 
+    /// Sendable cancellation box so `deinit` can cancel cleanly under Swift 6 strict concurrency.
+    private final class TaskHandle: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: Task<Void, Never>?
+
+        func set(_ task: Task<Void, Never>?) {
+            lock.withLock { self.task = task }
+        }
+
+        func cancel() {
+            lock.withLock { task }?.cancel()
+        }
+
+        func current() -> Task<Void, Never>? {
+            lock.withLock { task }
+        }
+    }
+
     private let now: @MainActor () -> Date
     private let refresh: @MainActor () async -> Void
     private let onComplete: @MainActor () -> Void
     private var lastRequestedAt: Date?
-    private var inFlight: Task<Void, Never>?
+    private let inFlight = TaskHandle()
     private var isStopped = false
 
     init(
@@ -23,10 +41,10 @@ final class NotificationAuthorizationRefresh {
     }
 
     /// True only when a new waiter was scheduled. Wake requests bypass cadence,
-    /// but never a pending waiter or terminal stop. Ignored requests are not queued.
+    /// but never queue a backlog behind a refresh already in flight.
     @discardableResult
     func request(force: Bool = false) -> Bool {
-        guard !isStopped, inFlight == nil else { return false }
+        guard !isStopped, inFlight.current() == nil else { return false }
         let date = now()
         guard date.timeIntervalSinceReferenceDate.isFinite else { return false }
         if !force, let lastRequestedAt {
@@ -42,32 +60,36 @@ final class NotificationAuthorizationRefresh {
         lastRequestedAt = date
         // Copy the operation, never promote weak self across its suspension.
         // Cancelling this waiter does not cancel the service's underlying shared query.
-        inFlight = Task { [weak self, refresh] in
-            guard !Task.isCancelled else { return }
+        let task = Task { [weak self, refresh] in
+            if Task.isCancelled {
+                self?.completeRefresh(cancelled: true)
+                return
+            }
             await refresh()
-            self?.completeRefresh()
+            self?.completeRefresh(cancelled: Task.isCancelled)
         }
+        inFlight.set(task)
         return true
     }
 
-    private func completeRefresh() {
-        inFlight = nil
-        guard !isStopped, !Task.isCancelled else { return }
+    private func completeRefresh(cancelled: Bool) {
+        inFlight.set(nil)
+        guard !isStopped, !cancelled else { return }
         onComplete()
     }
 
     /// Terminal: cancellation may not interrupt an OS callback, so completion is guarded too.
     func stop() {
         isStopped = true
-        inFlight?.cancel()
+        inFlight.cancel()
     }
 
     /// Waits for the currently scheduled waiter only; does not schedule or retry work.
     func waitForCurrentRefresh() async {
-        await inFlight?.value
+        await inFlight.current()?.value
     }
 
     deinit {
-        inFlight?.cancel()
+        inFlight.cancel()
     }
 }

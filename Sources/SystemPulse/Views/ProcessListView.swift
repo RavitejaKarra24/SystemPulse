@@ -17,6 +17,13 @@ struct SearchField: View {
                 .foregroundStyle(Theme.textPrimary)
                 .focused($focused)
                 .onSubmit { focused = false }
+                .onExitCommand {
+                    if !text.isEmpty {
+                        text = ""
+                    } else {
+                        focused = false
+                    }
+                }
             if !text.isEmpty {
                 Button {
                     text = ""
@@ -28,6 +35,7 @@ struct SearchField: View {
                 }
                 .buttonStyle(.plain)
                 .accessibleControlFocus(cornerRadius: 11)
+                .accessibilityLabel("Clear search")
                 .help("Clear search")
             }
         }
@@ -138,7 +146,7 @@ struct ProcessListCard: View {
                     }
                 }
 
-                if !query.isSearching && (groups.count > Self.previewLimit || showAll) {
+                if !query.isSearching && groups.count > Self.previewLimit {
                     Button(showAll ? "Show fewer" : "Show all \(groups.count) groups") {
                         showAll.toggle()
                     }
@@ -173,11 +181,18 @@ private struct ProcessGroupRow: View {
     private var valueText: String {
         metric == .memory
             ? ByteFormatter.format(group.totalMemory)
-            : String(format: "%.2f %%", group.totalCPU)
+            : String(format: "%.2f%%", group.totalCPU)
     }
 
     private var barValue: Double {
         metric == .memory ? Double(group.totalMemory) : group.totalCPU
+    }
+
+    private var orderedChildren: [ProcessStat] {
+        guard metric == .memory else { return group.processes }
+        return group.processes.sorted {
+            $0.memory != $1.memory ? $0.memory > $1.memory : $0.cpu > $1.cpu
+        }
     }
 
     var body: some View {
@@ -193,6 +208,7 @@ private struct ProcessGroupRow: View {
                 }
                 .buttonStyle(.plain)
                 .accessibleControlFocus(cornerRadius: 4)
+                .accessibilityLabel(isExpanded ? "Collapse \(group.name) processes" : "Expand \(group.name) processes")
                 .opacity(group.processes.count > 1 ? 1 : 0)
                 .disabled(group.processes.count <= 1)
 
@@ -259,7 +275,7 @@ private struct ProcessGroupRow: View {
 
             if isExpanded {
                 VStack(spacing: 4) {
-                    ForEach(group.processes.dropFirst()) { proc in
+                    ForEach(orderedChildren) { proc in
                         HStack(spacing: 8) {
                             Circle()
                                 .fill(accent.opacity(0.45))
@@ -286,7 +302,7 @@ private struct ProcessGroupRow: View {
                                 .disabled(!target.isAllowed)
                             Button("Force Quit…", role: .destructive) { onForceQuit(target) }
                                 .disabled(!target.isAllowed)
-                            Button("Copy PID") { store.copyPath("\(proc.id)") }
+                            Button("Copy PID") { store.copyPID(proc.id) }
                         }
                     }
                 }
@@ -300,15 +316,16 @@ private struct ProcessGroupRow: View {
 
 struct ProcessIconView: View {
     let group: ProcessGroup
+    var size: CGFloat = 22
 
     var body: some View {
         Group {
             if group.isSystemGroup {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
                         .fill(Theme.insetFill)
                     Image(systemName: "gearshape.fill")
-                        .font(.system(size: 11))
+                        .font(.system(size: size * 0.5))
                         .foregroundStyle(Theme.textSecondary)
                 }
             } else if let key = group.iconKey, let icon = ProcessMetadataProvider.icon(forKey: key) {
@@ -316,17 +333,18 @@ struct ProcessIconView: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
             } else {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
                     .fill(Theme.insetFill)
             }
         }
-        .frame(width: 22, height: 22)
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.27, style: .continuous))
     }
 }
 
 /// All process termination entry points share the same UI safety rules.
-/// Resolve the current group again when an alert is confirmed, not its old snapshot.
+/// Revalidates the exact reviewed process incarnations (PID + start time) rather
+/// than blindly signaling newly spawned members or recycled PIDs.
 enum ProcessActionTarget {
     case group(ProcessGroup)
     case process(ProcessStat, in: ProcessGroup)
@@ -345,7 +363,9 @@ enum ProcessActionTarget {
     var message: String {
         switch self {
         case .group(let group):
-            return "Force quit \(group.name) (\(group.processes.count) processes)? Unsaved changes may be lost."
+            let count = group.processes.count
+            return
+                "Force quit \(group.name) (\(count) process\(count == 1 ? "" : "es"))? Unsaved changes may be lost."
         case .process(let process, in: _):
             return "Force quit \(process.name) (PID \(process.id))? Unsaved changes may be lost."
         }
@@ -358,14 +378,32 @@ enum ProcessActionTarget {
         case .group(let original):
             guard let current = store.processGroups.first(where: { $0.id == original.id }),
                 Self.group(current).isAllowed
-            else { return }
-            store.quitGroup(current, force: force)
+            else {
+                store.showToast(ProcessActionError.staleTarget.message, isError: true)
+                return
+            }
+            // Only signal processes that were present with the same incarnation when reviewed.
+            let reviewedIdentities = original.processes.map(\.identity)
+            let matched = current.processes.filter { proc in
+                reviewedIdentities.contains { $0.matches(proc.identity) }
+            }
+            guard !matched.isEmpty else {
+                store.showToast(ProcessActionError.staleTarget.message, isError: true)
+                return
+            }
+            let reviewedGroup = ProcessGroup(
+                id: current.id, name: current.name, iconKey: current.iconKey,
+                isSystemGroup: current.isSystemGroup, processes: matched)
+            store.quitGroup(reviewedGroup, force: force)
         case .process(let original, in: let originalGroup):
             guard let currentGroup = store.processGroups.first(where: { $0.id == originalGroup.id }),
-                let current = currentGroup.processes.first(where: { $0.id == original.id }),
+                let current = currentGroup.processes.first(where: { original.identity.matches($0.identity) }),
                 Self.process(current, in: currentGroup).isAllowed
-            else { return }
-            store.quit(pid: current.id, force: force)
+            else {
+                store.showToast(ProcessActionError.staleTarget.message, isError: true)
+                return
+            }
+            store.quit(identity: current.identity, force: force)
         }
     }
 }

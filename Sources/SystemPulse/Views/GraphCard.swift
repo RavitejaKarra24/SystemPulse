@@ -63,6 +63,7 @@ struct GraphCard: View {
                                     .background(sampleCount == count ? accent.opacity(0.22) : .clear, in: Capsule())
                             }
                             .buttonStyle(.plain)
+                            .accessibleControlFocus(cornerRadius: 10)
                             .help("Show the latest \(count) samples")
                         }
                     }
@@ -84,6 +85,8 @@ struct GraphCard: View {
                             .background(accent.opacity(0.14), in: Circle())
                     }
                     .buttonStyle(.plain)
+                    .accessibleControlFocus(cornerRadius: 13)
+                    .accessibilityLabel(frozen == nil ? "Freeze chart" : "Resume live chart")
                     .help(frozen == nil ? "Freeze this chart to inspect it" : "Resume live chart")
                 }
 
@@ -101,7 +104,7 @@ struct GraphCard: View {
 
                 GeometryReader { geo in
                     Canvas { context, size in
-                        let plot = CGRect(x: 0, y: 5, width: size.width, height: max(1, size.height - 10))
+                        let plot = CGRect(x: 4, y: 5, width: max(1, size.width - 8), height: max(1, size.height - 10))
                         for level in [0.0, 0.5, 1.0] {
                             let y = plot.maxY - plot.height * level
                             var grid = Path()
@@ -237,6 +240,8 @@ private struct TimedGraphCard: View {
     @State private var range: HistoryRange = .fiveMinutes
     @State private var frozen: Snapshot?
     @State private var selectedTimestamp: Date?
+    @State private var hoverAnchor: Date?
+    @State private var timelineOrigin = Date()
 
     private struct Snapshot {
         let history: MetricHistory
@@ -245,16 +250,16 @@ private struct TimedGraphCard: View {
     }
 
     var body: some View {
-        // Move the live window even if this metric stops receiving readings. No telemetry timer
-        // is stopped by freeze, and the frozen branch needs no periodic redraw of its own.
-        if let frozen {
-            content(snapshot: frozen)
-        } else {
-            TimelineView(.periodic(from: .now, by: 3)) { _ in
-                // Use redraw time, not the last scheduled tick: a parent may deliver a newer
-                // observation between timeline ticks and it should be visible immediately.
-                content(snapshot: Snapshot(history: history, secondary: secondaryHistory, anchor: Date()))
-            }
+        // Keep one structural view identity across freeze/resume so keyboard focus on the
+        // plot is preserved, and anchor the periodic schedule to a stable origin.
+        TimelineView(.periodic(from: timelineOrigin, by: 3)) { _ in
+            let active =
+                frozen
+                ?? Snapshot(
+                    history: history,
+                    secondary: secondaryHistory,
+                    anchor: hoverAnchor ?? Date())
+            content(snapshot: active)
         }
     }
 
@@ -294,6 +299,7 @@ private struct TimedGraphCard: View {
                                     .background(range == option ? accent.opacity(0.22) : .clear, in: Capsule())
                             }
                             .buttonStyle(.plain)
+                            .accessibleControlFocus(cornerRadius: 10)
                             .help("Show the last \(option.label)")
                         }
                     }
@@ -301,6 +307,7 @@ private struct TimedGraphCard: View {
                     Button {
                         frozen = frozen == nil ? snapshot : nil
                         selectedTimestamp = nil
+                        hoverAnchor = nil
                     } label: {
                         Image(systemName: frozen == nil ? "pause.fill" : "play.fill")
                             .font(.system(size: 10, weight: .bold)).foregroundStyle(accent)
@@ -308,6 +315,8 @@ private struct TimedGraphCard: View {
                             .background(accent.opacity(0.14), in: Circle())
                     }
                     .buttonStyle(.plain)
+                    .accessibleControlFocus(cornerRadius: 13)
+                    .accessibilityLabel(frozen == nil ? "Freeze chart" : "Resume live chart")
                     .help(frozen == nil ? "Freeze this chart, not telemetry" : "Resume live chart")
                 }
 
@@ -328,10 +337,22 @@ private struct TimedGraphCard: View {
                     window: window, secondary: secondary, accent: accent, secondaryColor: secondaryColor,
                     ceiling: ceiling, selection: selection, formatter: formatter,
                     maximumContinuousGap: maximumContinuousGap,
-                    onHover: { selectedTimestamp = $0?.timestamp }
+                    onHover: { sample in
+                        if let sample {
+                            if hoverAnchor == nil && frozen == nil { hoverAnchor = snapshot.anchor }
+                            selectedTimestamp = sample.timestamp
+                        } else {
+                            hoverAnchor = nil
+                            selectedTimestamp = nil
+                        }
+                    }
                 )
                 .frame(height: height)
                 .focusable()
+                .accessibleControlFocus(cornerRadius: 6)
+                .accessibilityLabel("\(title) chart")
+                .accessibilityValue(current.map { formatter($0.value) } ?? "No data")
+                .accessibilityHint("Use left and right arrow keys to inspect samples, Escape to clear selection")
                 .onKeyPress(keys: [.leftArrow], phases: .down) { press in
                     guard
                         PanelKeyboardPolicy.allowsNamedKey(
@@ -349,11 +370,12 @@ private struct TimedGraphCard: View {
                     return .handled
                 }
                 .onKeyPress(keys: [.escape], phases: .down) { press in
-                    guard
+                    guard selectedTimestamp != nil,
                         PanelKeyboardPolicy.allowsNamedKey(
                             modifiers: press.modifiers, isEditingText: false)
                     else { return .ignored }
                     selectedTimestamp = nil
+                    hoverAnchor = nil
                     return .handled
                 }
 

@@ -7,18 +7,22 @@ import XCTest
 
 final class SearchResponderTests: XCTestCase {
     @MainActor
-    func testEditCommandsKeepNativeNilTargetsAndCommandOnlyShortcuts() {
+    func testEditCommandsKeepNativeNilTargetsAndCommandShortcuts() {
         let menu = ApplicationEditMenu.make()
-        XCTAssertEqual(menu.items.map(\.title), ["Cut", "Copy", "Paste", "Select All"])
-        XCTAssertEqual(menu.items.map(\.keyEquivalent), ["x", "c", "v", "a"])
+        let commands = menu.items.filter { !$0.isSeparatorItem }
+        XCTAssertEqual(commands.map(\.title), ["Undo", "Redo", "Cut", "Copy", "Paste", "Select All"])
+        XCTAssertEqual(commands.map(\.keyEquivalent), ["z", "Z", "x", "c", "v", "a"])
         XCTAssertEqual(
-            menu.items.map(\.action),
+            commands.map(\.action),
             [
+                Selector(("undo:")), Selector(("redo:")),
                 #selector(NSText.cut(_:)), #selector(NSText.copy(_:)), #selector(NSText.paste(_:)),
                 #selector(NSText.selectAll(_:)),
             ])
-        XCTAssertTrue(menu.items.allSatisfy { $0.target == nil })
-        XCTAssertTrue(menu.items.allSatisfy { $0.keyEquivalentModifierMask == .command })
+        XCTAssertTrue(commands.allSatisfy { $0.target == nil })
+        XCTAssertEqual(
+            commands.map(\.keyEquivalentModifierMask),
+            [.command, [.command, .shift], .command, .command, .command, .command])
     }
 
     @MainActor

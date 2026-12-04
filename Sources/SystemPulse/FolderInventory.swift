@@ -29,8 +29,13 @@ struct FolderInventory: Equatable, Sendable {
     func rows(search: String = "", filter: Filter = .all) -> [FolderInventoryEntry] {
         let words = search.split(whereSeparator: \.isWhitespace).map(String.init)
         let entries = (filter == .folders ? [] : largestFiles) + (filter == .files ? [] : directories)
+        let rootPrefix = root.standardizedFileURL.path + "/"
         return entries.filter { entry in
-            words.allSatisfy { entry.url.path.localizedCaseInsensitiveContains($0) }
+            guard !words.isEmpty else { return true }
+            let path = entry.url.standardizedFileURL.path
+            let searchable =
+                path.hasPrefix(rootPrefix) ? String(path.dropFirst(rootPrefix.count)) : entry.name
+            return words.allSatisfy { searchable.localizedCaseInsensitiveContains($0) }
         }.sorted(by: Self.precedes)
     }
 

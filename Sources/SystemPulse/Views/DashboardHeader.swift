@@ -6,13 +6,22 @@ struct DashboardHeader: View {
     var preferences: Preferences = .shared
     var onOpenSettings: (() -> Void)? = nil
 
+    private var statusInfo: (label: String, color: Color) {
+        switch store.pollingState {
+        case .stopped: return ("Stopped", Theme.textTertiary)
+        case .suspended: return ("Paused", Theme.accentOrange)
+        case .inactive, .running:
+            return store.hasCPUReading ? ("Live", Theme.accentGreen) : ("Starting", Theme.accentOrange)
+        }
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "waveform.path.ecg")
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(Theme.textPrimary)
                 .frame(width: 32, height: 32)
-                .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: 9))
+                .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text("SystemPulse")
                     .font(Theme.titleFont)
@@ -23,8 +32,8 @@ struct DashboardHeader: View {
             }
             Spacer(minLength: 4)
             HStack(spacing: 5) {
-                Circle().fill(Theme.accentGreen).frame(width: 5, height: 5)
-                Text(store.cpuHistory.isEmpty ? "Starting" : "Live")
+                Circle().fill(statusInfo.color).frame(width: 5, height: 5)
+                Text(statusInfo.label)
                     .font(Theme.smallCaption)
             }
             .foregroundStyle(Theme.textSecondary)
@@ -39,12 +48,13 @@ struct DashboardHeader: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Theme.textSecondary)
                     .frame(width: 28, height: 28)
-                    .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: 8))
+                    .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .keyboardShortcut("c", modifiers: [.command, .shift])
             .accessibleControlFocus()
+            .accessibilityLabel("Copy system snapshot")
             .help("Copy system snapshot (⌘⇧C)")
             Button {
                 if let onOpenSettings {
@@ -57,12 +67,13 @@ struct DashboardHeader: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Theme.textSecondary)
                     .frame(width: 28, height: 28)
-                    .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: 8))
+                    .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .keyboardShortcut(",", modifiers: .command)
             .accessibleControlFocus()
+            .accessibilityLabel("Settings")
             .help("Settings (⌘,)")
         }
     }

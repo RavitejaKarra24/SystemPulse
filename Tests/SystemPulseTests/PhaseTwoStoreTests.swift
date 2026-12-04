@@ -5,6 +5,14 @@ import XCTest
 final class PhaseTwoStoreTests: XCTestCase {
     private let base = Date(timeIntervalSince1970: 1_700_000_000)
 
+    @MainActor
+    private func makeStore() -> MonitorStore {
+        let suite = "SystemPulse.PhaseTwoStoreTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        return MonitorStore(startPolling: false, preferences: Preferences(defaults: defaults))
+    }
+
     private func network(_ bytes: UInt64, at timestamp: Date, present: Bool = true) -> NetworkSnapshot {
         let interface = NetworkInterfaceSnapshot(
             name: "en0", displayName: "Wi-Fi", addresses: ["192.0.2.1"], isActive: true,
@@ -17,7 +25,7 @@ final class PhaseTwoStoreTests: XCTestCase {
 
     @MainActor
     func testNetworkTimelinesUseReadingTimestampsAndSelectedSeriesResetOnSwitch() async {
-        let store = MonitorStore(startPolling: false)
+        let store = makeStore()
         store.applyNetwork(network(100, at: base))
         store.selectedNetworkInterfaceID = "en0"
         store.applyNetwork(network(140, at: base.addingTimeInterval(2)))
@@ -35,7 +43,7 @@ final class PhaseTwoStoreTests: XCTestCase {
 
     @MainActor
     func testDisconnectedInterfaceDoesNotInventHistorySamples() async {
-        let store = MonitorStore(startPolling: false)
+        let store = makeStore()
         store.selectedNetworkInterfaceID = "en0"
         store.applyNetwork(network(100, at: base))
         store.applyNetwork(network(140, at: base.addingTimeInterval(2)))
@@ -47,7 +55,7 @@ final class PhaseTwoStoreTests: XCTestCase {
 
     @MainActor
     func testRemovedVolumeFallsBackAndUnavailableCapacityDoesNotExportHomeValues() async {
-        let store = MonitorStore(startPolling: false)
+        let store = makeStore()
         store.diskTotal = 500
         store.diskFree = 250
         let home = MonitoredVolume(
@@ -70,7 +78,7 @@ final class PhaseTwoStoreTests: XCTestCase {
 
     @MainActor
     func testSnapshotOmitsUnmeasuredMetricsAndPrivateIdentifiers() async throws {
-        let store = MonitorStore(startPolling: false)
+        let store = makeStore()
         let empty = store.diagnosticSnapshot(capturedAt: base)
         XCTAssertNil(empty.cpuPercent)
         XCTAssertNil(empty.memoryTotalBytes)
@@ -94,7 +102,7 @@ final class PhaseTwoStoreTests: XCTestCase {
 
     @MainActor
     func testExportHistoryUsesFiveMinuteWindowAndDistinctCSVRowTypes() async throws {
-        let store = MonitorStore(startPolling: false)
+        let store = makeStore()
         store.cpuUsage = 25
         store.perCoreCPU = [25]
         store.cpuHistory = [25]
@@ -112,7 +120,7 @@ final class PhaseTwoStoreTests: XCTestCase {
 
     @MainActor
     func testUnavailableCPUAndMemoryDoNotInventTimelinePoints() async {
-        let store = MonitorStore(startPolling: false)
+        let store = makeStore()
         store.applySample(
             cpu: .init(perCore: []),
             memory: MemoryBreakdown(app: 0, wired: 0, compressed: 0, cached: 0, free: 0, total: 0),
@@ -126,7 +134,7 @@ final class PhaseTwoStoreTests: XCTestCase {
 
     @MainActor
     func testCPUAndMemoryCaptureTimestampsAndPowerIgnoresUnsupportedWatts() async {
-        let store = MonitorStore(startPolling: false)
+        let store = makeStore()
         let memory = MemoryBreakdown(app: 40, wired: 20, compressed: 10, cached: 20, free: 10, total: 100)
         store.applySample(
             cpu: .init(perCore: [10, 30]), memory: memory,

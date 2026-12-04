@@ -5,15 +5,21 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCE="$ROOT_DIR/Assets/AppIcon.svg"
 DESTINATION="$ROOT_DIR/Resources/AppIcon.icns"
-TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/SystemPulse.icon.XXXXXX")"
-ICONSET="$TEMP_DIR/AppIcon.iconset"
-mkdir -p "$ICONSET"
-trap 'rm -rf "$TEMP_DIR"' EXIT
 
 if ! command -v rsvg-convert >/dev/null 2>&1; then
   echo "rsvg-convert is required to regenerate the icon (brew install librsvg)." >&2
   exit 1
 fi
+if ! command -v iconutil >/dev/null 2>&1; then
+  echo "iconutil is required to regenerate the icon (macOS Xcode Command Line Tools)." >&2
+  exit 1
+fi
+
+TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/SystemPulse.icon.XXXXXX")"
+ICONSET="$TEMP_DIR/AppIcon.iconset"
+STAGED_ICNS="$TEMP_DIR/AppIcon.icns"
+mkdir -p "$ICONSET"
+trap 'rm -rf "$TEMP_DIR"' EXIT
 
 render() {
   local pixels="$1"
@@ -33,5 +39,6 @@ render 512 icon_512x512.png
 render 1024 icon_512x512@2x.png
 
 mkdir -p "$(dirname "$DESTINATION")"
-iconutil --convert icns --output "$DESTINATION" "$ICONSET"
+iconutil --convert icns --output "$STAGED_ICNS" "$ICONSET"
+mv -f "$STAGED_ICNS" "$DESTINATION"
 echo "Generated $DESTINATION"

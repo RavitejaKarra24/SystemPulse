@@ -7,29 +7,36 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
+    private var hostingController: NSHostingController<RootView>?
+    private var currentPanelHeight: CGFloat = 720
     private let usageRecorder = CPUUsageRecorder.live()
     private lazy var store: MonitorStore = MonitorStore(
         usageRecorder: usageRecorder,
         alertSink: { [weak self] event in
-            let token = self?.preferences.alertConfigurationToken(for: event.kind)
-            let permissionToken = self?.store.notificationAuthorizationRevision
+            guard let self else { return }
+            let token = self.preferences.alertConfigurationToken(for: event.kind)
+            let permissionToken = self.store.notificationAuthorizationRevision
             let notificationToken = LocalNotificationService.shared.authorizationRevision
             Task { @MainActor [weak self] in
                 await LocalNotificationService.shared.deliver(
                     event,
                     allowDelivery: { [weak self] in
                         guard let self else { return false }
-                        let preferences = self.preferences
-                        return self.store.notificationAuthorizationRevision == permissionToken
-                            && LocalNotificationService.shared.authorizationRevision == notificationToken
-                            && preferences.alertsEnabled
-                            && preferences.alertConfigurationToken(for: event.kind) == token
-                            && preferences.alertRules.contains { $0.kind == event.kind && $0.enabled }
+                        return Self.shouldDeliverAlert(
+                            kind: event.kind,
+                            preferences: self.preferences,
+                            expectedConfigToken: token,
+                            currentPermissionRevision: self.store.notificationAuthorizationRevision,
+                            expectedPermissionRevision: permissionToken,
+                            currentNotificationRevision: LocalNotificationService.shared.authorizationRevision,
+                            expectedNotificationRevision: notificationToken)
                     })
             }
         })
     private let preferences = Preferences.shared
     private var titleTimer: Timer?
+    private var titleTimerInterval: TimeInterval = 0
+    private var lastMenuBarKey: MenuBarRenderKey?
     private var eventMonitor: Any?
     private var volumeObservers: [NSObjectProtocol] = []
     private var powerObservers: [NSObjectProtocol] = []
@@ -38,6 +45,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onComplete: { [weak self] in
             self?.store.notificationDeliveryAllowed = LocalNotificationService.shared.canDeliver
         })
+
+    static func shouldDeliverAlert(
+        kind: AlertKind,
+        preferences: Preferences,
+        expectedConfigToken: AlertConfigurationToken,
+        currentPermissionRevision: UInt64,
+        expectedPermissionRevision: UInt64,
+        currentNotificationRevision: UInt64,
+        expectedNotificationRevision: UInt64
+    ) -> Bool {
+        currentPermissionRevision == expectedPermissionRevision
+            && currentNotificationRevision == expectedNotificationRevision
+            && preferences.alertsEnabled
+            && preferences.alertConfigurationToken(for: kind) == expectedConfigToken
+            && preferences.alertRules.contains { $0.kind == kind && $0.enabled }
+    }
+
+    private struct MenuBarRenderKey: Equatable {
+        let style: Preferences.MenuBarStyle
+        let metrics: [MenuBarMetric]
+        let tooltip: String
+        let title: String
+        let gaugeSignature: [Int]
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -56,33 +87,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.imagePosition = .imageLeading
         }
 
-        let panelHeight = min(CGFloat(720), (NSScreen.main?.visibleFrame.height ?? 810) - 90)
-        let root = RootView(
-            store: store, preferences: preferences, panelHeight: panelHeight,
-            onOpenSettings: { [weak self] in
-                self?.openSettings(nil)
-            })
+        currentPanelHeight = Self.panelHeight(for: NSScreen.main)
+        let root = makeRootView(panelHeight: currentPanelHeight)
         let hosting = NSHostingController(rootView: root)
         hosting.sizingOptions = [.preferredContentSize]
+        hostingController = hosting
 
         popover = NSPopover()
-        popover.contentSize = NSSize(width: Theme.popoverWidth, height: panelHeight)
+        popover.contentSize = NSSize(width: Theme.popoverWidth, height: currentPanelHeight)
         popover.behavior = .transient
         popover.animates = true
         popover.contentViewController = hosting
         popover.delegate = self
 
-        // Keep menu bar responsive while scrolling / tracking.
-        titleTimer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor in
-                self.updateMenuBarTitle()
-            }
-        }
-        if let titleTimer {
-            RunLoop.main.add(titleTimer, forMode: .common)
-        }
-        updateMenuBarTitle()
+        scheduleTitleTimer()
+        updateMenuBarTitle(force: true)
 
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
             let observer = NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
@@ -97,16 +116,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) {
                 [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.store.suspendPolling()
-                    self?.titleTimer?.fire()
+                    guard let self else { return }
+                    self.store.suspendPolling()
+                    self.pauseTitleTimer()
+                    self.updateMenuBarTitle(force: true)
                 }
             })
         powerObservers.append(
             workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) {
                 [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.store.resumePolling()
-                    self?.refreshNotificationAuthorization(force: true)
+                    guard let self else { return }
+                    self.store.resumePolling()
+                    self.scheduleTitleTimer()
+                    self.updateMenuBarTitle(force: true)
+                    self.refreshNotificationAuthorization(force: true)
                 }
             })
 
@@ -124,21 +148,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let cleanupTerminationGate = CleanupTerminationGate()
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        SavePanelSession.diagnostics.cancel()
+        SavePanelSession.cpuHistory.cancel()
         if cleanupTerminationGate.deferTerminationIfNeeded(
             store: store,
             onReady: {
-                sender.reply(toApplicationShouldTerminate: true)
+                Task { @MainActor in
+                    await SavePanelSession.diagnostics.waitForPendingWrite()
+                    await SavePanelSession.cpuHistory.waitForPendingWrite()
+                    sender.reply(toApplicationShouldTerminate: true)
+                }
             })
         {
+            return .terminateLater
+        }
+        if SavePanelSession.diagnostics.isWriting || SavePanelSession.cpuHistory.isWriting {
+            Task { @MainActor in
+                await SavePanelSession.diagnostics.waitForPendingWrite()
+                await SavePanelSession.cpuHistory.waitForPendingWrite()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
             return .terminateLater
         }
         return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        titleTimer?.invalidate()
+        pauseTitleTimer()
         authorizationRefresh.stop()
         FolderSelectionSession.shared.cancel()
+        SavePanelSession.diagnostics.cancel()
+        SavePanelSession.cpuHistory.cancel()
         CleanupReviewWindowController.shared.close()
         store.stopPolling()
         usageRecorder.flush()
@@ -152,24 +192,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         powerObservers.removeAll()
     }
 
+    private func makeRootView(panelHeight: CGFloat) -> RootView {
+        RootView(
+            store: store, preferences: preferences, panelHeight: panelHeight,
+            onOpenSettings: { [weak self] in
+                self?.openSettings(nil)
+            })
+    }
+
+    private static func panelHeight(for screen: NSScreen?) -> CGFloat {
+        let available = (screen?.visibleFrame.height ?? 810) - 90
+        return min(CGFloat(720), max(CGFloat(480), available))
+    }
+
+    private func scheduleTitleTimer() {
+        let desired = preferences.refreshRate.rawValue
+        if titleTimer != nil, titleTimerInterval == desired { return }
+        titleTimer?.invalidate()
+        titleTimerInterval = desired
+        let timer = Timer(timeInterval: desired, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in
+                self.updateMenuBarTitle()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        titleTimer = timer
+    }
+
+    private func pauseTitleTimer() {
+        titleTimer?.invalidate()
+        titleTimer = nil
+        titleTimerInterval = 0
+    }
+
     /// Gates the store's expensive sampling to the times the panel is on screen.
     private func setPanelVisible(_ visible: Bool) {
         store.isPanelVisible = visible
     }
 
-    private func updateMenuBarTitle() {
+    private func updateMenuBarTitle(force: Bool = false) {
         guard let button = statusItem.button else { return }
 
         store.synchronizePollingPreferences()
+        if titleTimer != nil, titleTimerInterval != preferences.refreshRate.rawValue {
+            scheduleTitleTimer()
+        }
         store.notificationDeliveryAllowed = LocalNotificationService.shared.canDeliver
         refreshNotificationAuthorization()
         let style = preferences.menuBarStyle
         let metrics = preferences.menuBarMetrics
         let readings = store.menuBarReadings()
-        let image = MenuBarRenderer.image(readings: readings, metrics: metrics, style: style)
+        let title = MenuBarRenderer.title(readings: readings, metrics: metrics, style: style)
         let description = MenuBarRenderer.tooltipDescription(readings: readings, metrics: metrics)
+        let key = MenuBarRenderKey(
+            style: style,
+            metrics: metrics,
+            tooltip: description,
+            title: title.string,
+            gaugeSignature: style == .gauges ? MenuBarRenderer.gaugeSignature(readings: readings, metrics: metrics) : []
+        )
+        guard force || key != lastMenuBarKey else { return }
+        lastMenuBarKey = key
+        let image = MenuBarRenderer.image(readings: readings, metrics: metrics, style: style)
         button.image = image
-        button.attributedTitle = MenuBarRenderer.title(readings: readings, metrics: metrics, style: style)
+        button.attributedTitle = title
         button.toolTip = description + "\nClick to open · Right-click for settings"
     }
 
@@ -190,6 +277,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if popover.isShown {
             popover.performClose(sender)
         } else {
+            let desiredHeight = Self.panelHeight(for: button.window?.screen ?? NSScreen.main)
+            if abs(desiredHeight - currentPanelHeight) > 1 {
+                currentPanelHeight = desiredHeight
+                hostingController?.rootView = makeRootView(panelHeight: desiredHeight)
+                popover.contentSize = NSSize(width: Theme.popoverWidth, height: desiredHeight)
+            }
             popover.animates = true
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
@@ -289,15 +382,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else { return }
         preferences.refreshRate = rate
         store.restartPolling()
+        scheduleTitleTimer()
     }
 
     @objc private func toggleNetworkInMenuBar() {
         preferences.showNetworkInMenuBar.toggle()
-        updateMenuBarTitle()
+        updateMenuBarTitle(force: true)
     }
 
     @objc private func toggleLaunchAtLogin() {
         if let message = preferences.setLaunchAtLogin(!preferences.launchAtLogin) {
+            NSApp.activate()
             let alert = NSAlert()
             alert.messageText = "Launch at Login"
             alert.informativeText = message
@@ -348,6 +443,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showAbout() {
+        NSApp.activate()
         let alert = NSAlert()
         alert.messageText = "SystemPulse"
         alert.informativeText = """

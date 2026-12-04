@@ -63,6 +63,22 @@ final class LocalNotificationServiceTests: XCTestCase {
     }
 
     @MainActor
+    private func waitUntil(
+        timeoutSeconds: TimeInterval = 5,
+        file: StaticString = #filePath, line: UInt = #line,
+        _ condition: () -> Bool
+    ) async {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while !condition() {
+            if Date() >= deadline {
+                XCTFail("Timed out waiting for async condition", file: file, line: line)
+                return
+            }
+            await Task.yield()
+        }
+    }
+
+    @MainActor
     func testInitializationAndRefreshNeverRequestOrDeliver() async {
         let client = MockNotificationClient()
         let service = LocalNotificationService(client: client)
@@ -222,7 +238,7 @@ final class LocalNotificationServiceTests: XCTestCase {
         let service = LocalNotificationService(client: client)
         var enabled = true
         let delivery = Task { await service.deliver(event, allowDelivery: { enabled }) }
-        while client.refreshContinuation == nil { await Task.yield() }
+        await waitUntil { client.refreshContinuation != nil }
         enabled = false
         client.refreshContinuation?.resume(returning: .authorized)
         await delivery.value
@@ -282,7 +298,7 @@ final class LocalNotificationServiceTests: XCTestCase {
                     preferences.alertsEnabled && preferences.alertConfigurationToken(for: .cpuUsage) == token
                 })
         }
-        while client.refreshContinuation == nil { await Task.yield() }
+        await waitUntil { client.refreshContinuation != nil }
         change(preferences)
         client.refreshContinuation?.resume(returning: .authorized)
         await delivery.value
@@ -296,9 +312,9 @@ final class LocalNotificationServiceTests: XCTestCase {
         client.pauseRefresh = true
         let service = LocalNotificationService(client: client)
         let old = Task { await service.refreshAuthorization() }
-        while client.refreshContinuations.isEmpty { await Task.yield() }
+        await waitUntil { !client.refreshContinuations.isEmpty }
         let request = Task { await service.requestAuthorization() }
-        while client.refreshContinuations.count < 2 { await Task.yield() }
+        await waitUntil { client.refreshContinuations.count >= 2 }
         client.refreshContinuations[1].resume(returning: .authorized)
         await request.value
         XCTAssertTrue(service.canDeliver)
@@ -316,11 +332,11 @@ final class LocalNotificationServiceTests: XCTestCase {
         client.pauseRefresh = true
         let service = LocalNotificationService(client: client)
         let request = Task { await service.requestAuthorization() }
-        while client.requestContinuation == nil { await Task.yield() }
+        await waitUntil { client.requestContinuation != nil }
         let duringPrompt = Task { await service.refreshAuthorization() }
-        while client.refreshContinuations.isEmpty { await Task.yield() }
+        await waitUntil { !client.refreshContinuations.isEmpty }
         client.requestContinuation?.resume(returning: false)
-        while client.refreshContinuations.count < 2 { await Task.yield() }
+        await waitUntil { client.refreshContinuations.count >= 2 }
         client.refreshContinuations[1].resume(returning: .denied)
         await request.value
         client.refreshContinuations[0].resume(returning: .authorized)
@@ -339,7 +355,7 @@ final class LocalNotificationServiceTests: XCTestCase {
         await service.refreshAuthorization()
         client.pauseRefresh = true
         let delivery = Task { await service.deliver(event) }
-        while client.refreshContinuations.isEmpty { await Task.yield() }
+        await waitUntil { !client.refreshContinuations.isEmpty }
         client.pauseRefresh = false
         client.grant = false
         await service.requestAuthorization()
@@ -358,7 +374,7 @@ final class LocalNotificationServiceTests: XCTestCase {
         client.pauseRefresh = true
         let service = LocalNotificationService(client: client)
         let first = Task { await service.deliver(event) }
-        while client.refreshContinuations.isEmpty { await Task.yield() }
+        await waitUntil { !client.refreshContinuations.isEmpty }
         let second = Task { await service.deliver(event) }
         for _ in 0..<10 { await Task.yield() }
         XCTAssertEqual(client.refreshCount, 1)
@@ -413,7 +429,7 @@ final class LocalNotificationServiceTests: XCTestCase {
         client.pauseDelivery = true
         let service = LocalNotificationService(client: client)
         let first = Task { await service.deliver(event) }
-        while client.deliveryContinuation == nil { await Task.yield() }
+        await waitUntil { client.deliveryContinuation != nil }
         client.deliveryError = NotificationTestError.failure
         await service.deliver(event)
         XCTAssertTrue(service.lastError?.contains("Could not deliver") ?? false)
@@ -434,7 +450,7 @@ final class LocalNotificationServiceTests: XCTestCase {
         let service = LocalNotificationService(client: client, now: { now })
         let event = AlertEvent(kind: .cpuUsage, timestamp: base, value: 95, threshold: 90, duration: 30)
         let delivery = Task { await service.deliver(event) }
-        while client.refreshContinuation == nil { await Task.yield() }
+        await waitUntil { client.refreshContinuation != nil }
         now = base.addingTimeInterval(300)
         client.refreshContinuation?.resume(returning: .authorized)
         await delivery.value
@@ -450,7 +466,7 @@ final class LocalNotificationServiceTests: XCTestCase {
         let service = LocalNotificationService(client: client)
         let firstRequest = Task { await service.requestAuthorization() }
         // Yield until the mock reaches its deterministic suspension point.
-        while client.requestContinuation == nil { await Task.yield() }
+        await waitUntil { client.requestContinuation != nil }
         XCTAssertTrue(service.isRequesting)
         await service.requestAuthorization()
         XCTAssertEqual(client.requestCount, 1)
@@ -460,5 +476,35 @@ final class LocalNotificationServiceTests: XCTestCase {
         XCTAssertFalse(service.isRequesting)
         XCTAssertTrue(service.canDeliver)
         XCTAssertTrue(client.payloads.isEmpty)
+    }
+
+    @MainActor
+    func testGrantingPermissionClearsStaleRequestError() async {
+        let client = MockNotificationClient()
+        client.requestError = NotificationTestError.failure
+        let service = LocalNotificationService(client: client)
+        await service.requestAuthorization()
+        XCTAssertTrue(service.lastError?.contains("Could not request") ?? false)
+        client.requestError = nil
+        client.status = .authorized
+        await service.refreshAuthorization()
+        XCTAssertTrue(service.canDeliver)
+        XCTAssertNil(service.lastError)
+    }
+
+    @MainActor
+    func testLateDeliverySuccessDoesNotEraseNewerDeniedError() async {
+        let client = MockNotificationClient()
+        client.status = .authorized
+        client.pauseDelivery = true
+        let service = LocalNotificationService(client: client)
+        let inFlight = Task { await service.deliver(event) }
+        await waitUntil { client.deliveryContinuation != nil }
+        client.status = .denied
+        await service.refreshAuthorization()
+        XCTAssertTrue(service.lastError?.contains("denied") ?? false)
+        client.deliveryContinuation?.resume()
+        await inFlight.value
+        XCTAssertTrue(service.lastError?.contains("denied") ?? false)
     }
 }

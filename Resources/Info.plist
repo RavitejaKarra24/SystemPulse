@@ -22,6 +22,8 @@
 	<string>1.7.2</string>
 	<key>CFBundleVersion</key>
 	<string>18</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
@@ -30,5 +32,9 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © SystemPulse</string>
+	<key>NSSupportsAutomaticTermination</key>
+	<false/>
+	<key>NSSupportsSuddenTermination</key>
+	<false/>
 </dict>
 </plist>

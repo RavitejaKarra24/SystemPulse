@@ -55,6 +55,7 @@ final class LocalNotificationService {
     private var authorization: LocalNotificationAuthorization
     @ObservationIgnored private let client: any LocalNotificationClient
 
+    var authorizationStatus: LocalNotificationAuthorization { authorization }
     var authorizationStatusLabel: String { authorization.label }
     var canDeliver: Bool { client.isAvailable && authorization.canDeliver }
 
@@ -93,15 +94,35 @@ final class LocalNotificationService {
         guard query == authorizationQueryRevision else { return false }
         if pendingAuthorization?.revision == query { pendingAuthorization = nil }
         setAuthorization(status)
-        lastError =
-            authorization == .denied ? "Notifications are denied. Enable them in System Settings." : operationError
-        if authorization == .unavailable { lastError = "Notifications are unavailable." }
+        updateErrorForCurrentAuthorization()
         return true
+    }
+
+    private func updateErrorForCurrentAuthorization() {
+        switch authorization {
+        case .denied:
+            errorRevision &+= 1
+            lastError = "Notifications are denied. Enable them in System Settings."
+        case .unavailable:
+            errorRevision &+= 1
+            lastError = "Notifications are unavailable."
+        case .authorized, .provisional:
+            lastError = operationError
+        case .notDetermined:
+            lastError = operationError
+        }
     }
 
     private func setAuthorization(_ status: LocalNotificationAuthorization) {
         let changed = status.canDeliver != authorization.canDeliver
-        if changed { authorizationRevision &+= 1 }
+        if changed {
+            authorizationRevision &+= 1
+            // Granting permission in System Settings resolves any stale permission-request error.
+            if status.canDeliver {
+                errorRevision &+= 1
+                operationError = nil
+            }
+        }
         authorization = status
         if changed { authorizationDidChange?(canDeliver) }
     }
@@ -169,10 +190,10 @@ final class LocalNotificationService {
         let beganAtErrorRevision = errorRevision
         do {
             try await client.deliver(payload)
-            // A slow older success cannot conceal a newer failed delivery.
+            // A slow older success cannot conceal a newer failed delivery or revoked permission.
             if errorRevision == beganAtErrorRevision {
                 operationError = nil
-                lastError = nil
+                updateErrorForCurrentAuthorization()
             }
         } catch {
             errorRevision &+= 1
@@ -229,18 +250,13 @@ private final class SystemNotificationClient: LocalNotificationClient {
     }
 
     func authorizationStatus() async -> LocalNotificationAuthorization {
-        await withCheckedContinuation { continuation in
-            center.getNotificationSettings { settings in
-                let status: LocalNotificationAuthorization
-                switch settings.authorizationStatus {
-                case .notDetermined: status = .notDetermined
-                case .denied: status = .denied
-                case .authorized, .ephemeral: status = .authorized
-                case .provisional: status = .provisional
-                @unknown default: status = .unavailable
-                }
-                continuation.resume(returning: status)
-            }
+        let settings = await center.notificationSettings()
+        switch settings.authorizationStatus {
+        case .notDetermined: return .notDetermined
+        case .denied: return .denied
+        case .authorized, .ephemeral: return .authorized
+        case .provisional: return .provisional
+        @unknown default: return .unavailable
         }
     }
 

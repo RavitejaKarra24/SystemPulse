@@ -57,7 +57,7 @@ owner's stop request, not completed. Remaining work is tracked in
 |---|---|
 | Menu bar | Choose/reorder CPU, memory, network, home-volume disk and battery; gauges, compact, detailed or icon-only styles |
 | Overview | Live CPU, memory, network, storage and power summaries; jump into any topic |
-| CPU | Timestamped 5m/1h/24h history, per-core use, and the processes working hardest |
+| CPU | Timestamped 5m/1h/24h history, per-core use, local 30-day per-app CPU history (pauseable, clearable, CSV export), and the processes working hardest |
 | Memory | Usage breakdown, swap used, estimated pressure, and the biggest consumers |
 | Network | Aggregate or selected-interface rates/session totals, local IPv4/IPv6 and link status |
 | Disk | Mounted-volume capacity, all-device I/O history, read-only folder explorer and explicitly reviewed home-cache cleanup queue |
@@ -166,14 +166,24 @@ has quit normally. To assemble a bundle without installation, use
 ## Privacy
 
 SystemPulse reads counters and local interface/volume metadata on your Mac.
-**Nothing is uploaded or sent to a service.** History is bounded and in memory;
-there are no public-IP lookups, SSID queries or Location Services requests.
-Diagnostics are written only after you select and confirm a local destination.
-The export schema excludes private identities, addresses and paths. Saving into
-a synced or network-mounted folder follows that destination's sync/network behavior.
-Local notifications contain only aggregate measurements, never process names,
-paths or device identifiers. macOS controls notification visibility and delivery;
-Focus settings or denied permission may suppress banners.
+**Nothing is uploaded or sent to a service.** There are no public-IP lookups,
+SSID queries or Location Services requests.
+
+- **In-memory chart history** (CPU, memory, network, disk I/O, power) is bounded
+  and kept only in memory for the current session.
+- **Local CPU usage history** (enabled by default; toggleable in **Settings →
+  General** or directly in the CPU tab) writes bounded hourly per-app/per-process
+  CPU totals locally to `~/Library/Application Support/SystemPulse/CPU Usage/`
+  (one JSON file per UTC day, retained for 30 days). Those local files include
+  application/process names and executable paths so you can review multi-day
+  CPU usage, reveal them in Finder, export CSV, or clear them at any time.
+- **Diagnostics export** is written only after you select and confirm a local
+  destination. Its schema excludes process names, paths, volume names/IDs,
+  addresses and device identifiers. Saving into a synced or network-mounted
+  folder follows that destination's sync/network behavior.
+- **Local notifications** contain only aggregate measurements, never process
+  names, paths or device identifiers. macOS controls notification visibility and
+  delivery; Focus settings or denied permission may suppress banners.
 
 ## Troubleshooting
 
@@ -322,8 +332,9 @@ clearing history or observed session totals. Bytes while suspended are not
 counted as measured traffic. Sleep is not recovery for a latched alert;
 baseline-only CPU readings and failed memory queries are unavailable to rules.
 Shutdown is terminal and releases polling/toast timers.
-Timestamped history has fixed capacity,
-never a growing on-disk log. Phase 2/3 idle energy and long-session performance
+Timestamped live-chart history has fixed in-memory capacity; local 30-day CPU
+usage history is separately bounded per UTC hour/day and can be paused or
+cleared at any time. Phase 2/3 idle energy and long-session performance
 still need measurement; no CPU-budget claim is made here.
 
 ## Limitations

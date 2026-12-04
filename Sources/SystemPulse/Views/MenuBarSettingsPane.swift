@@ -22,6 +22,7 @@ struct MenuBarSettingsPane: View {
                     ) {
                         Label(metric.title, systemImage: metric.symbol)
                     }
+                    .disabled(preferences.menuBarMetrics.count <= 1 && preferences.menuBarMetrics.contains(metric))
                 }
             } header: {
                 Text("Metrics")
@@ -60,6 +61,7 @@ private struct MenuMetricOrderRow: View {
                 } label: {
                     Image(systemName: "chevron.up")
                 }
+                .accessibilityLabel("Move \(metric.title) earlier")
                 .disabled(preferences.menuBarMetrics.first == metric)
                 .help("Move \(metric.title) earlier")
                 Button {
@@ -67,6 +69,7 @@ private struct MenuMetricOrderRow: View {
                 } label: {
                     Image(systemName: "chevron.down")
                 }
+                .accessibilityLabel("Move \(metric.title) later")
                 .disabled(preferences.menuBarMetrics.last == metric)
                 .help("Move \(metric.title) later")
             }

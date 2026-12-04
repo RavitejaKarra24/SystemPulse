@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import RegexBuilder
 import SwiftUI
@@ -51,7 +52,7 @@ struct AlertsSettingsPane: View {
                 )
                 .disabled(notifications.isRequesting && !preferences.alertsEnabled)
                 LabeledContent("Notification permission", value: notifications.authorizationStatusLabel)
-                if preferences.alertsEnabled && !notifications.canDeliver {
+                if preferences.alertsEnabled && !notifications.canDeliver && notifications.lastError == nil {
                     Label(
                         "Notifications cannot be delivered. If permission was denied, allow SystemPulse in System Settings → Notifications.",
                         systemImage: "exclamationmark.triangle"
@@ -60,15 +61,28 @@ struct AlertsSettingsPane: View {
                     .foregroundStyle(.secondary)
                 }
                 if let error = notifications.lastError {
-                    Text(error).font(.caption).foregroundStyle(.secondary)
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 if !notifications.canDeliver {
-                    Button(notifications.isRequesting ? "Requesting Permission…" : "Enable Notifications…") {
-                        SettingsAlertActions.setEnabled(
-                            true, preferences: preferences, notifications: notifications)
+                    if notifications.authorizationStatus == .denied {
+                        Button("Open Notification Settings…") {
+                            if let url = URL(
+                                string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+                            {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .help("Open macOS System Settings to allow notifications for SystemPulse")
+                    } else if notifications.authorizationStatus != .unavailable {
+                        Button(notifications.isRequesting ? "Requesting Permission…" : "Enable Notifications…") {
+                            SettingsAlertActions.setEnabled(
+                                true, preferences: preferences, notifications: notifications)
+                        }
+                        .disabled(notifications.isRequesting)
+                        .help("Enable alerts and explicitly request macOS notification permission")
                     }
-                    .disabled(notifications.isRequesting)
-                    .help("Enable alerts and explicitly request macOS notification permission")
                 }
             } header: {
                 Text("Notifications")
@@ -352,6 +366,9 @@ private struct SettingsNumberField: View {
         }
         .onChange(of: locale) {
             draft.sync(value: value, input: input, locale: locale, isEditing: isFocused)
+        }
+        .onDisappear {
+            if isFocused { commit() }
         }
     }
 

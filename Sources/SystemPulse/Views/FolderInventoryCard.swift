@@ -8,15 +8,15 @@ struct FolderInventoryCard: View {
     @State private var selectedID: String?
     @State private var previewURL: URL?
 
-    private var rows: [FolderInventoryEntry] {
-        store.folderInventory?.rows(search: search, filter: filter) ?? []
-    }
-    private var selected: FolderInventoryEntry? { rows.first { $0.id == selectedID } }
     private var actionsBlocked: Bool {
         store.isScanning || store.isChoosingScanFolder || store.pollingState == .stopped
     }
 
     var body: some View {
+        let currentRows = store.folderInventory?.rows(search: search, filter: filter) ?? []
+        let selected = currentRows.first { $0.id == selectedID }
+        let rowIDs = currentRows.map(\.id)
+
         GlassCard(padding: 14) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -48,14 +48,17 @@ struct FolderInventoryCard: View {
                             Image(systemName: "xmark.circle.fill")
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
+                        .accessibleControlFocus(cornerRadius: 6)
                     }
                 }
                 .font(Theme.captionFont)
                 .padding(8)
-                .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: 8))
+                .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 Picker("Inventory type", selection: $filter) {
                     ForEach(FolderInventory.Filter.allCases, id: \.self) { type in Text(type.rawValue).tag(type) }
                 }
+                .labelsHidden()
                 .pickerStyle(.segmented)
                 if let inventory = store.folderInventory {
                     Text(disclosure(inventory))
@@ -63,7 +66,7 @@ struct FolderInventoryCard: View {
                         .foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if rows.isEmpty {
+                if currentRows.isEmpty {
                     Text(
                         store.isScanning
                             ? "Collecting observed inventory…"
@@ -74,7 +77,7 @@ struct FolderInventoryCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
                 } else {
-                    List(rows, selection: $selectedID) { entry in
+                    List(currentRows, selection: $selectedID) { entry in
                         inventoryRow(entry)
                             .tag(entry.id)
                             .contextMenu {
@@ -86,7 +89,8 @@ struct FolderInventoryCard: View {
                             }
                     }
                     .listStyle(.plain)
-                    .frame(height: CGFloat(min(rows.count, 6)) * 48 + 12)
+                    .scrollContentBackground(.hidden)
+                    .frame(height: CGFloat(min(currentRows.count, 6)) * 48 + 12)
                     .onKeyPress(keys: [.space], phases: .down) { press in
                         guard
                             PanelKeyboardPolicy.allowsNamedKey(
@@ -114,7 +118,7 @@ struct FolderInventoryCard: View {
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                         Text(
-                            "Logical: \(ByteFormatter.format(selected.logicalBytes)) · Allocated: \(selected.allocatedBytes.map(ByteFormatter.format) ?? "unavailable")"
+                            "Logical: \(ByteFormatter.formatStorage(selected.logicalBytes)) · Allocated: \(selected.allocatedBytes.map(ByteFormatter.formatStorage) ?? "unavailable")"
                         )
                         .font(Theme.smallCaption)
                         .foregroundStyle(Theme.textSecondary)
@@ -140,15 +144,11 @@ struct FolderInventoryCard: View {
             }
         }
         .quickLookPreview($previewURL)
-        .onChange(of: rows.map(\.id)) {
-            if !rows.contains(where: { $0.id == selectedID }) {
+        .onChange(of: rowIDs) {
+            if !rowIDs.contains(where: { $0 == selectedID }) {
                 selectedID = nil
                 previewURL = nil
             }
-        }
-        .onChange(of: store.diskScanRevision) {
-            selectedID = nil
-            previewURL = nil
         }
         .onChange(of: store.isChoosingScanFolder) { if store.isChoosingScanFolder { previewURL = nil } }
     }
@@ -159,21 +159,30 @@ struct FolderInventoryCard: View {
                 .foregroundStyle(Theme.textSecondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.name).font(Theme.captionFont).lineLimit(1)
-                Text(entry.isDirectory ? "\(entry.fileCount) observed files" : relativePath(entry.url))
-                    .font(Theme.smallCaption).foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1).truncationMode(.middle)
+                Text(
+                    entry.isDirectory
+                        ? (entry.fileCount == 1 ? "1 observed file" : "\(entry.fileCount) observed files")
+                        : relativePath(entry.url)
+                )
+                .font(Theme.smallCaption).foregroundStyle(Theme.textSecondary)
+                .lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 4)
-            Text(ByteFormatter.format(entry.logicalBytes)).font(Theme.smallCaption).monospacedDigit()
+            Text(ByteFormatter.formatStorage(entry.logicalBytes)).font(Theme.smallCaption).monospacedDigit()
         }
         .padding(.vertical, 3)
         .help(entry.url.path)
     }
 
     private func disclosure(_ inventory: FolderInventory) -> String {
-        var message = "\(inventory.observedFileCount) files measured · \(inventory.largestFiles.count) largest retained"
+        let fileLabel =
+            inventory.observedFileCount == 1 ? "1 file measured" : "\(inventory.observedFileCount) files measured"
+        var message = "\(fileLabel) · \(inventory.largestFiles.count) largest retained"
         if inventory.omittedDirectoryCount > 0 {
-            message += " · \(inventory.omittedDirectoryCount) folder rows omitted"
+            let folderLabel =
+                inventory.omittedDirectoryCount == 1
+                ? "1 folder row omitted" : "\(inventory.omittedDirectoryCount) folder rows omitted"
+            message += " · \(folderLabel)"
         }
         if store.isScanning || store.scanResultsArePartial { message += " · partial observations" }
         return message

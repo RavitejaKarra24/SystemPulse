@@ -37,6 +37,14 @@ struct GeneralSettingsPane: View {
                     .foregroundStyle(.secondary)
                 Toggle("Show insights on Overview", isOn: $preferences.showInsights)
             }
+            Section("CPU History") {
+                Toggle("Record local CPU usage history", isOn: $preferences.recordCPUHistory)
+                Text(
+                    "Stored locally for 30 days under Application Support as per-hour per-app totals. Never sent off your Mac."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
             Section {
                 ForEach(MetricTab.allCases.filter { $0 != .overview }) { tab in
                     Toggle(
@@ -45,6 +53,7 @@ struct GeneralSettingsPane: View {
                             get: { preferences.isModuleVisible(tab) },
                             set: { preferences.setModule(tab, enabled: $0) })
                     )
+                    .disabled(preferences.visibleModules.count <= 1 && preferences.isModuleVisible(tab))
                 }
             } header: {
                 Text("Visible Modules")

@@ -126,10 +126,15 @@ final class Preferences {
 
     @ObservationIgnored private var alertActivationRevision: UInt64 = 0
     @ObservationIgnored private var alertRuleRevisions: [AlertKind: UInt64] = [:]
+    @ObservationIgnored private var alertActivationDate: Date = .now
+    @ObservationIgnored private var alertRuleActivatedAt: [AlertKind: Date] = [:]
 
     var alertsEnabled: Bool {
         didSet {
-            if alertsEnabled != oldValue { alertActivationRevision &+= 1 }
+            if alertsEnabled != oldValue {
+                alertActivationRevision &+= 1
+                alertActivationDate = .now
+            }
             defaults.set(alertsEnabled, forKey: Keys.alertsEnabled)
         }
     }
@@ -144,13 +149,25 @@ final class Preferences {
         Dictionary(uniqueKeysWithValues: AlertKind.allCases.map { ($0, alertConfigurationToken(for: $0)) })
     }
 
+    /// Exact wall-clock transition instant per rule so observations acquired *after*
+    /// opt-in/edit aren't discarded merely because they finished before delivery.
+    var alertRuleActivationDates: [AlertKind: Date] {
+        Dictionary(
+            uniqueKeysWithValues: AlertKind.allCases.map { kind in
+                let ruleDate = alertRuleActivatedAt[kind] ?? alertActivationDate
+                return (kind, max(alertActivationDate, ruleDate))
+            })
+    }
+
     private var storedAlertRules: [AlertRule]
     var alertRules: [AlertRule] {
         get { storedAlertRules }
         set {
             let normalized = Self.normalizeAlertRules(newValue)
+            let now = Date()
             for rule in normalized where storedAlertRules.first(where: { $0.kind == rule.kind }) != rule {
                 alertRuleRevisions[rule.kind, default: 0] &+= 1
+                alertRuleActivatedAt[rule.kind] = now
             }
             storedAlertRules = normalized
             persistAlertRules()
@@ -159,6 +176,11 @@ final class Preferences {
 
     var showInsights: Bool {
         didSet { defaults.set(showInsights, forKey: Keys.showInsights) }
+    }
+
+    /// Controls local on-disk per-app/process CPU history recording under Application Support.
+    var recordCPUHistory: Bool {
+        didSet { defaults.set(recordCPUHistory, forKey: Keys.recordCPUHistory) }
     }
 
     private(set) var launchAtLogin: Bool
@@ -201,6 +223,7 @@ final class Preferences {
         static let alertsEnabled = "prefs.alertsEnabled"
         static let alertRules = "prefs.alertRules"
         static let showInsights = "prefs.showInsights"
+        static let recordCPUHistory = "prefs.recordCPUHistory"
     }
 
     init(defaults: UserDefaults = .standard, loginClient: (any LoginItemClient)? = nil) {
@@ -228,6 +251,7 @@ final class Preferences {
         alertsEnabled = defaults.object(forKey: Keys.alertsEnabled) as? Bool ?? false
         storedAlertRules = Self.normalizeAlertRules(Self.savedAlertRules(defaults) ?? AlertRule.defaults)
         showInsights = defaults.object(forKey: Keys.showInsights) as? Bool ?? true
+        recordCPUHistory = defaults.object(forKey: Keys.recordCPUHistory) as? Bool ?? true
         launchAtLogin = false
         refreshLaunchAtLoginStatus()
 
@@ -238,6 +262,7 @@ final class Preferences {
         defaults.set(storedModules.map(\.rawValue), forKey: Keys.visibleModules)
         defaults.set(alertsEnabled, forKey: Keys.alertsEnabled)
         defaults.set(showInsights, forKey: Keys.showInsights)
+        defaults.set(recordCPUHistory, forKey: Keys.recordCPUHistory)
         persistMenuMetrics()
         persistAlertRules()
     }
@@ -278,9 +303,7 @@ final class Preferences {
     }
 
     private static func normalizeMenuMetrics(_ metrics: [MenuBarMetric]) -> [MenuBarMetric] {
-        var seen = Set<MenuBarMetric>()
-        let normalized = metrics.filter { seen.insert($0).inserted }
-        return normalized.isEmpty ? [.cpu] : normalized
+        MenuBarMetric.normalized(metrics)
     }
 
     private static func normalizeAlertRules(_ rules: [AlertRule]) -> [AlertRule] {

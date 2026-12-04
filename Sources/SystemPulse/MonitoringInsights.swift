@@ -161,7 +161,7 @@ enum InsightEngine {
         if let used = input.memoryUsedBytes, let total = input.memoryTotalBytes, total > 0, used <= total {
             facts.append("\(bytes(used)) of \(bytes(total)) memory in use.")
         }
-        if let swap = input.swapUsedBytes {
+        if let swap = input.swapUsedBytes, swap > 0 {
             facts.append("Swap currently used: \(bytes(swap)); not a rate or proof of current pressure.")
         }
         facts.append("Review memory details; these readings alone do not establish a problem.")
@@ -210,10 +210,12 @@ enum InsightEngine {
     /// Bound work and display length; strip controls and bidi formatting, collapse whitespace.
     /// Text is rendered verbatim by the card, never as Markdown, a path, or an executable action.
     private static func displayName(_ name: String) -> String {
-        let safeScalars = name.unicodeScalars.prefix(320).filter {
-            switch $0.properties.generalCategory {
-            case .control, .format: return false
-            default: return true
+        // Preserve whitespace separation (e.g. tabs/newlines) before stripping non-whitespace controls.
+        let safeScalars = name.unicodeScalars.prefix(320).compactMap { scalar -> UnicodeScalar? in
+            if scalar.properties.isWhitespace { return UnicodeScalar(" ") }
+            switch scalar.properties.generalCategory {
+            case .control, .format: return nil
+            default: return scalar
             }
         }
         let safe = String(String.UnicodeScalarView(safeScalars))

@@ -70,8 +70,9 @@ struct TabPillBar: View {
                         if isActive {
                             RoundedRectangle(cornerRadius: 9, style: .continuous)
                                 .fill(Theme.cardFillRaised)
-                                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.cardStroke))
-
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.cardStroke)
+                                )
                                 .matchedGeometryEffect(id: "tab-pill", in: tabNamespace, isSource: true)
                         }
                     }
@@ -79,6 +80,7 @@ struct TabPillBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibleControlFocus(cornerRadius: 9)
+                .accessibilityAddTraits(isActive ? .isSelected : [])
                 .help("\(tab.rawValue) (press \(tab.keyEquivalent) when not editing text)")
             }
         }

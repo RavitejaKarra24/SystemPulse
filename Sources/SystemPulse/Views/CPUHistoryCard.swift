@@ -1,5 +1,4 @@
 import AppKit
-import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -7,6 +6,7 @@ import UniformTypeIdentifiers
 /// on-device usage log. Answers "what has been keeping my Mac busy (and warm)?"
 struct CPUHistoryCard: View {
     let recorder: CPUUsageRecorder
+    var preferences: Preferences = .shared
     let onResult: (String, Bool) -> Void
 
     enum Range: String, CaseIterable, Identifiable {
@@ -28,7 +28,24 @@ struct CPUHistoryCard: View {
     @State private var range: Range = .week
     @State private var kind: CPUUsageLog.Kind = .apps
     @State private var confirmingClear = false
-    @State private var exporter = CPUUsageExportSession.shared
+
+    private var exporter: SavePanelSession { SavePanelSession.cpuHistory }
+
+    private static let dayHourFormatter: DateComponentsFormatter = {
+        let formatter = DateComponentsFormatter()
+        formatter.allowedUnits = [.day, .hour]
+        formatter.unitsStyle = .abbreviated
+        formatter.maximumUnitCount = 2
+        return formatter
+    }()
+
+    private static let hourMinuteFormatter: DateComponentsFormatter = {
+        let formatter = DateComponentsFormatter()
+        formatter.allowedUnits = [.hour, .minute]
+        formatter.unitsStyle = .abbreviated
+        formatter.maximumUnitCount = 2
+        return formatter
+    }()
 
     var body: some View {
         let summary = recorder.log.summary(kind, since: Date().addingTimeInterval(-range.seconds))
@@ -40,9 +57,18 @@ struct CPUHistoryCard: View {
                         .font(Theme.captionFont)
                         .foregroundStyle(Theme.textSecondary)
                     Spacer()
+                    if !preferences.recordCPUHistory {
+                        Text("Paused")
+                            .font(Theme.smallCaption)
+                            .foregroundStyle(Theme.accentOrange)
+                    }
                     Menu {
-                        Button("Export CSV…") { exporter.present(log: recorder.log, onResult: onResult) }
-                            .disabled(recorder.log.isEmpty || exporter.isPresenting)
+                        Button(preferences.recordCPUHistory ? "Pause Recording" : "Resume Recording") {
+                            preferences.recordCPUHistory.toggle()
+                        }
+                        Divider()
+                        Button("Export CSV…") { exportCSV() }
+                            .disabled(recorder.log.isEmpty || exporter.isPresenting || exporter.isWriting)
                         if let directory = recorder.directory {
                             Button("Show Log Files in Finder") { reveal(directory) }
                         }
@@ -55,7 +81,8 @@ struct CPUHistoryCard: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("Export, locate or clear the CPU usage log")
+                    .accessibilityLabel("CPU history options")
+                    .help("Pause, export, locate or clear the CPU usage log")
                 }
 
                 Picker("Time range", selection: $range) {
@@ -75,10 +102,19 @@ struct CPUHistoryCard: View {
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
+                if let error = recorder.lastError {
+                    Text(error)
+                        .font(Theme.smallCaption)
+                        .foregroundStyle(Theme.accentRed)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 if summary.rows.isEmpty {
                     Text(
                         recorder.isLoaded
-                            ? "No CPU activity logged in this range yet. SystemPulse records it while it runs."
+                            ? (preferences.recordCPUHistory
+                                ? "No CPU activity logged in this range yet. SystemPulse records it locally while it runs."
+                                : "CPU history recording is paused. Resume recording in the menu or Settings to log activity.")
                             : "Loading saved history…"
                     )
                     .font(Theme.captionFont)
@@ -97,8 +133,9 @@ struct CPUHistoryCard: View {
                 }
 
                 Text(
-                    "Average share of total CPU (all cores = 100%) over the time SystemPulse was running and the Mac was awake. "
-                        + "“When warm” averages only the time macOS reported an elevated thermal state."
+                    "Average share of total CPU (all cores = 100%) over the time SystemPulse was running and awake. "
+                        + "Stored locally per UTC day for 30 days (top \(CPUUsageLog.entriesPerBucket) entries per completed hour). "
+                        + "“When warm” averages only time with an elevated macOS thermal state."
                 )
                 .font(Theme.smallCaption)
                 .foregroundStyle(Theme.textTertiary)
@@ -107,8 +144,13 @@ struct CPUHistoryCard: View {
         }
         .alert("Clear CPU history?", isPresented: $confirmingClear) {
             Button("Clear History", role: .destructive) {
-                recorder.clear()
-                onResult("CPU history cleared.", false)
+                recorder.clear { succeeded, error in
+                    if succeeded {
+                        onResult("CPU history cleared.", false)
+                    } else {
+                        onResult(error ?? "Could not clear all CPU history files.", true)
+                    }
+                }
             }
             .keyboardShortcut(DestructiveConfirmationKeyboard.destructiveShortcut)
             Button("Cancel", role: .cancel) {}
@@ -118,12 +160,32 @@ struct CPUHistoryCard: View {
         }
     }
 
+    private func exportCSV() {
+        let snapshot = recorder.log
+        let request = SavePanelSession.Request(
+            title: "Export CPU history",
+            message:
+                "One row per app and process per hour, with average and peak share of total CPU. Includes local app and process paths.",
+            prompt: "Export",
+            contentType: .commaSeparatedText,
+            defaultFilename: "SystemPulse CPU history.csv",
+            successMessage: "CPU history exported.",
+            failurePrefix: "CPU history was not saved"
+        )
+        exporter.present(
+            request: request,
+            write: { destination in
+                try Data(snapshot.csv().utf8).write(to: destination, options: .atomic)
+            },
+            onResult: onResult)
+    }
+
     private func header(showsWarm: Bool) -> some View {
         HStack(spacing: 8) {
             Text(kind == .apps ? "App" : "Process").frame(maxWidth: .infinity, alignment: .leading)
             Text("Avg").frame(width: 54, alignment: .trailing)
             if showsWarm { Text("When warm").frame(width: 64, alignment: .trailing) }
-            Text("Peak").frame(width: 44, alignment: .trailing)
+            Text("Peak").frame(width: 48, alignment: .trailing)
         }
         .font(Theme.smallCaption)
         .foregroundStyle(Theme.textTertiary)
@@ -154,8 +216,8 @@ struct CPUHistoryCard: View {
                     .font(Theme.rowValueFont)
                     .foregroundStyle(Theme.accentOrange)
             }
-            Text(String(format: "%.0f%%", row.peakPercent))
-                .frame(width: 44, alignment: .trailing)
+            Text(Self.percent(row.peakPercent))
+                .frame(width: 48, alignment: .trailing)
                 .font(Theme.captionFont)
                 .foregroundStyle(Theme.textSecondary)
         }
@@ -170,8 +232,10 @@ struct CPUHistoryCard: View {
         var text = "Logged \(Self.duration(summary.loggedSeconds)) of activity in this range"
         if summary.warmSeconds > 0 {
             text += " · Mac warm \(Self.percent(summary.warmFraction * 100)) of that time"
-        } else {
+        } else if summary.thermalKnownSeconds > 0 {
             text += " · Mac never reported warm"
+        } else {
+            text += " · Thermal state unrecorded"
         }
         return text + "."
     }
@@ -183,65 +247,14 @@ struct CPUHistoryCard: View {
     }
 
     static func duration(_ seconds: Double) -> String {
-        let formatter = DateComponentsFormatter()
-        formatter.allowedUnits = seconds >= 86_400 ? [.day, .hour] : [.hour, .minute]
-        formatter.unitsStyle = .abbreviated
-        formatter.maximumUnitCount = 2
-        return formatter.string(from: max(60, seconds)) ?? "—"
+        guard seconds.isFinite, seconds > 0 else { return "0m" }
+        if seconds < 60 { return "<1m" }
+        let formatter = seconds >= 86_400 ? dayHourFormatter : hourMinuteFormatter
+        return formatter.string(from: seconds) ?? "—"
     }
 
     private func reveal(_ directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         NSWorkspace.shared.activateFileViewerSelecting([directory])
-    }
-}
-
-/// App-lifetime owner of the save panel; closing the popover must not drop it.
-@Observable
-@MainActor
-private final class CPUUsageExportSession {
-    static let shared = CPUUsageExportSession()
-    private(set) var isPresenting = false
-    @ObservationIgnored private var panel: NSSavePanel?
-
-    func present(log: CPUUsageLog, onResult: @escaping (String, Bool) -> Void) {
-        guard !isPresenting else { return }
-        isPresenting = true
-        let panel = NSSavePanel()
-        self.panel = panel
-        panel.title = "Export CPU history"
-        panel.message = "One row per app and process per hour, with average and peak share of total CPU."
-        panel.prompt = "Export"
-        panel.allowedContentTypes = [.commaSeparatedText]
-        panel.canCreateDirectories = true
-        panel.nameFieldStringValue = "SystemPulse CPU history.csv"
-        DispatchQueue.main.async { [self] in
-            NSApp.activate()
-            panel.begin { [self] response in
-                guard response == .OK, let destination = panel.url else {
-                    self.finish()
-                    return
-                }
-                Task { [self] in
-                    do {
-                        try await Task.detached(priority: .userInitiated) {
-                            try Data(log.csv().utf8).write(to: destination, options: .atomic)
-                        }.value
-                        self.finish()
-                        onResult("CPU history exported.", false)
-                    } catch {
-                        self.finish()
-                        onResult("CPU history was not saved: \(error.localizedDescription)", true)
-                        NSApp.activate()
-                        _ = NSApp.presentError(error)
-                    }
-                }
-            }
-        }
-    }
-
-    private func finish() {
-        panel = nil
-        isPresenting = false
     }
 }

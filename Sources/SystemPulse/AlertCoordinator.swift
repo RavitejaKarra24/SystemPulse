@@ -12,7 +12,7 @@ struct SampledAlertValue: Sendable {
 
 /// CPU/memory arrive each pass; power and capacity arrive more slowly. Advance
 /// each rule only on a NEW actual observation, never by re-dating a cached value.
-struct AlertCoordinator {
+struct AlertCoordinator: Sendable {
     private var engines: [AlertKind: AlertEngine] = [:]
     private var consumed: [AlertKind: Date] = [:]
     private var lastFrame: Date?
@@ -30,7 +30,8 @@ struct AlertCoordinator {
     mutating func evaluate(
         _ measurements: [AlertKind: SampledAlertValue], at timestamp: Date,
         rules: [AlertRule], enabled: Bool,
-        configuration: [AlertKind: AlertConfigurationToken] = [:]
+        configuration: [AlertKind: AlertConfigurationToken] = [:],
+        ruleActivatedAt: [AlertKind: Date] = [:]
     ) -> [AlertEvent] {
         guard enabled else {
             engines.removeAll()
@@ -65,8 +66,9 @@ struct AlertCoordinator {
         lastFrame = timestamp
         var events: [AlertEvent] = []
         for rule in activeRules {
+            let effectiveActivation = ruleActivatedAt[rule.kind] ?? timestamp
             if configured[rule.kind] != rule || configurationTokens[rule.kind] != configuration[rule.kind] {
-                activatedAt[rule.kind] = timestamp
+                activatedAt[rule.kind] = effectiveActivation
                 consumed[rule.kind] = nil
                 configured[rule.kind] = rule
                 configurationTokens[rule.kind] = configuration[rule.kind]
@@ -74,11 +76,13 @@ struct AlertCoordinator {
             }
             // Invalid frame dates clear watermarks, not latch/cooldown history.
             // Restore the watermark on the next valid frame so sampling recovers.
-            if activatedAt[rule.kind] == nil { activatedAt[rule.kind] = timestamp }
+            if activatedAt[rule.kind] == nil { activatedAt[rule.kind] = effectiveActivation }
             var engine = engines[rule.kind] ?? AlertEngine()
             defer { engines[rule.kind] = engine }
             guard let measurement = measurements[rule.kind] else {
-                _ = engine.evaluate([:], at: timestamp, rules: [rule], enabled: true)
+                // Reset pending warmup without advancing the engine's sample clock to frame time,
+                // so a fresh delayed acquisition on the next frame is not rejected as retrograde.
+                engine.interrupt()
                 consumed[rule.kind] = nil
                 continue
             }
@@ -86,7 +90,7 @@ struct AlertCoordinator {
             guard age.isFinite, age >= 0, age <= AlertEngine.maximumContinuityGap,
                 activatedAt[rule.kind].map({ measurement.sampledAt >= $0 }) ?? false
             else {
-                _ = engine.evaluate([:], at: timestamp, rules: [rule], enabled: true)
+                engine.interrupt()
                 consumed[rule.kind] = nil
                 continue
             }

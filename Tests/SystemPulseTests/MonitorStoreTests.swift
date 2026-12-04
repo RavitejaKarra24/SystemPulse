@@ -4,6 +4,14 @@ import XCTest
 @testable import SystemPulse
 
 final class MonitorStoreTests: XCTestCase {
+    @MainActor
+    private func makePreferences() -> Preferences {
+        let suite = "SystemPulse.MonitorStoreTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        return Preferences(defaults: defaults)
+    }
+
     private func process(_ pid: pid_t) -> ProcessStat {
         ProcessStat(
             id: pid, name: "Fixture", executablePath: "/fixture", bundlePath: nil,
@@ -24,7 +32,7 @@ final class MonitorStoreTests: XCTestCase {
 
     @MainActor
     func testProcessSamplingPublishesOneRevisionPerPassEvenWhenUnchanged() async {
-        let store = MonitorStore(startPolling: false)
+        let store = MonitorStore(startPolling: false, preferences: makePreferences())
         let groups = [group([12345])]
         store.applyProcesses(groups)
         XCTAssertEqual(store.processSampleRevision, 1)
@@ -38,7 +46,7 @@ final class MonitorStoreTests: XCTestCase {
 
     @MainActor
     func testNoPollingInitAlsoDisablesVisibilityAndRestartSampling() async {
-        let store = MonitorStore(startPolling: false)
+        let store = MonitorStore(startPolling: false, preferences: makePreferences())
         store.isPanelVisible = true
         store.restartPolling()
         await Task.yield()
@@ -59,7 +67,7 @@ final class MonitorStoreTests: XCTestCase {
                 calls += 1
                 return 0
             }, ownPID: 42)
-        let store = MonitorStore(startPolling: false, processActions: actions)
+        let store = MonitorStore(startPolling: false, processActions: actions, preferences: makePreferences())
         for pid: pid_t in [-1, -100, 0, 1, 42] {
             store.quit(pid: pid, force: true)
             XCTAssertEqual(store.toast?.isError, true)
@@ -79,7 +87,7 @@ final class MonitorStoreTests: XCTestCase {
                 calls += 1
                 return 0
             }, ownPID: 42)
-        let store = MonitorStore(startPolling: false, processActions: actions)
+        let store = MonitorStore(startPolling: false, processActions: actions, preferences: makePreferences())
         let system = group([100, 101], system: true)
         store.processGroups = [system]
         store.quitGroup(system, force: false)
@@ -103,7 +111,7 @@ final class MonitorStoreTests: XCTestCase {
                 calls += 1
                 return 0
             }, ownPID: 42)
-        let store = MonitorStore(startPolling: false, processActions: actions)
+        let store = MonitorStore(startPolling: false, processActions: actions, preferences: makePreferences())
         store.quitGroup(group([100, 42]), force: true)
         XCTAssertEqual(calls, 0)
         XCTAssertEqual(store.toast?.isError, true)
@@ -118,7 +126,7 @@ final class MonitorStoreTests: XCTestCase {
                 signals += 1
                 return 0
             }, ownPID: 42)
-        let store = MonitorStore(startPolling: false, processActions: actions)
+        let store = MonitorStore(startPolling: false, processActions: actions, preferences: makePreferences())
         for force in [false, true] {
             store.quit(pid: 100, force: force)
             XCTAssertEqual(store.toast?.isError, true)
@@ -133,7 +141,7 @@ final class MonitorStoreTests: XCTestCase {
             let actions = ProcessActions(
                 applicationRequest: { _, _ in nil },
                 signalRequest: { _, _ in code }, ownPID: 42)
-            let store = MonitorStore(startPolling: false, processActions: actions)
+            let store = MonitorStore(startPolling: false, processActions: actions, preferences: makePreferences())
             store.quit(pid: 100, force: false)
             XCTAssertEqual(store.toast?.isError, true)
             XCTAssertEqual(store.toast?.text, message)
@@ -149,7 +157,7 @@ final class MonitorStoreTests: XCTestCase {
                 received.append(signal)
                 return 0
             }, ownPID: 42)
-        let store = MonitorStore(startPolling: false, processActions: actions)
+        let store = MonitorStore(startPolling: false, processActions: actions, preferences: makePreferences())
         store.quit(pid: 100, force: false)
         XCTAssertEqual(store.toast?.text, "Quit requested")
         XCTAssertEqual(store.toast?.isError, false)
@@ -167,7 +175,7 @@ final class MonitorStoreTests: XCTestCase {
                 received.append(pid)
                 return pid == 100 ? EPERM : 0
             }, ownPID: 42)
-        let store = MonitorStore(startPolling: false, processActions: actions)
+        let store = MonitorStore(startPolling: false, processActions: actions, preferences: makePreferences())
         store.quitGroup(group([100, 101, 101]), force: false)
         XCTAssertEqual(received, [100, 101])
         XCTAssertEqual(store.toast?.isError, true)
@@ -176,7 +184,7 @@ final class MonitorStoreTests: XCTestCase {
 
     @MainActor
     func testEmptyGroupDoesNotClaimSuccess() async {
-        let store = MonitorStore(startPolling: false)
+        let store = MonitorStore(startPolling: false, preferences: makePreferences())
         store.quitGroup(group([]), force: false)
         XCTAssertEqual(store.toast?.isError, true)
         XCTAssertEqual(store.toast?.text, "No processes to quit")
@@ -184,7 +192,7 @@ final class MonitorStoreTests: XCTestCase {
 
     @MainActor
     func testStoreRateHistoryPeaksAndSessionTotalsAreBoundedAndResetSafe() async {
-        let store = MonitorStore(startPolling: false)
+        let store = MonitorStore(startPolling: false, preferences: makePreferences())
         let epoch = Date(timeIntervalSince1970: 100)
         for i in 0...65 {
             let count = UInt64(i * 100)
@@ -220,7 +228,8 @@ final class MonitorStoreTests: XCTestCase {
             trashItem: { _ in
                 calls += 1
                 return true
-            })
+            },
+            preferences: makePreferences())
         store.lastScanComplete = true
         let unsafe = item("/fixture/unsafe", safe: false)
         let safe = item("/fixture/safe")
@@ -238,7 +247,7 @@ final class MonitorStoreTests: XCTestCase {
 
     @MainActor
     func testReclaimableBytesExcludesProtectedData() async {
-        let store = MonitorStore(startPolling: false)
+        let store = MonitorStore(startPolling: false, preferences: makePreferences())
         let safe = item("/fixture/cache", bytes: 10)
         let unsafe = item("/fixture/data", bytes: 100, safe: false)
         store.diskCategories = [
@@ -256,7 +265,8 @@ final class MonitorStoreTests: XCTestCase {
             trashItem: { item in
                 received.append(item.path)
                 return succeed
-            })
+            },
+            preferences: makePreferences())
         store.lastScanComplete = true
         let first = item("/fixture/first", bytes: 10)
         let second = item("/fixture/second", bytes: 20)
