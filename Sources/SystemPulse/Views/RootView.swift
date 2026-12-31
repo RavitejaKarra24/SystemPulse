@@ -8,6 +8,7 @@ private enum Route: Hashable {
 struct RootView: View {
     let store: MonitorStore
     let preferences: Preferences
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var panelHeight: CGFloat = 720
     var onOpenSettings: (() -> Void)? = nil
     @State private var tab: MetricTab = .overview
@@ -28,6 +29,7 @@ struct RootView: View {
                     onSelectDiskItem: { item in push(.diskItem(item.id)) },
                     onOpenSettings: onOpenSettings
                 )
+                .disabled(!path.isEmpty)
                 .opacity(path.isEmpty ? 1 : 0)
                 .allowsHitTesting(path.isEmpty)
                 .accessibilityHidden(!path.isEmpty)
@@ -60,6 +62,12 @@ struct RootView: View {
             }
         }
         .background(AppBackground())
+        .transaction {
+            if reduceMotion || !store.isPanelVisible {
+                $0.animation = nil
+                $0.disablesAnimations = true
+            }
+        }
         .preferredColorScheme(preferences.appearance.colorScheme)
         .onChange(of: preferences.visibleModules) {
             if !preferences.isModuleVisible(tab) {
@@ -138,17 +146,16 @@ struct MainView: View {
         VStack(spacing: 0) {
             DashboardHeader(store: store, tab: tab, preferences: preferences, onOpenSettings: onOpenSettings)
                 .padding(.horizontal, Theme.outerPadding)
-                .padding(.top, 16)
-                .padding(.bottom, 14)
+                .padding(.vertical, 10)
             TabPillBar(selection: $tab, topics: preferences.displayedTopics)
                 .padding(.horizontal, Theme.outerPadding)
-                .padding(.bottom, 12)
+                .padding(.bottom, 10)
 
             ZStack(alignment: .top) {
                 ScrollView {
                     VStack(spacing: Theme.sectionGap) {
-                        if tab != .overview && tab != .disk {
-                            OverviewStrip(store: store, tab: tab)
+                        if tab != .overview {
+                            DistrictHeader(store: store, tab: tab)
                         }
                         topicContent
                     }
@@ -258,7 +265,6 @@ struct MainView: View {
                 volumes: store.volumes,
                 selection: Binding(get: { store.selectedVolumeID }, set: { store.selectedVolumeID = $0 })
             )
-            DiskGaugeCard(store: store, volume: store.selectedVolume)
             GraphCard(
                 history: [], metric: .disk,
                 formatter: { ByteFormatter.formatRate($0) }, height: 100,
@@ -279,9 +285,7 @@ struct MainView: View {
             }
 
         case .power:
-            if store.power.hasBattery {
-                BatteryGaugeCard(power: store.power)
-            } else {
+            if !store.power.hasBattery {
                 NoBatteryCard(power: store.power)
             }
             // Power is sampled every few seconds, so hold the graph back

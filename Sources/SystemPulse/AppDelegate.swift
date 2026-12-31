@@ -143,6 +143,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.popover.performClose(nil)
             }
         }
+        if CommandLine.arguments.contains("--show-panel") {
+            togglePopover(nil)
+        }
     }
 
     private let cleanupTerminationGate = CleanupTerminationGate()
@@ -283,7 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 hostingController?.rootView = makeRootView(panelHeight: desiredHeight)
                 popover.contentSize = NSSize(width: Theme.popoverWidth, height: desiredHeight)
             }
-            popover.animates = true
+            popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
             NSApp.activate()

@@ -23,11 +23,21 @@ struct GraphCard: View {
 
     private var accent: Color { Theme.accent(for: metric) }
 
+    private var companion: Color {
+        switch metric {
+        case .cpu: return Theme.accentTeal
+        case .memory: return Theme.pink
+        case .network: return Theme.accentGreen
+        case .disk: return Theme.accentYellow
+        case .power: return Theme.accentYellow
+        }
+    }
+
     var body: some View {
         if let timedHistory {
             TimedGraphCard(
                 history: timedHistory, secondaryHistory: secondaryTimedHistory,
-                accent: accent, secondaryColor: secondaryColor, formatter: formatter,
+                accent: accent, companion: companion, secondaryColor: secondaryColor, formatter: formatter,
                 height: height, fixedCeiling: fixedCeiling, title: title,
                 primaryLabel: primaryLabel, secondaryLabel: secondaryLabel,
                 maximumContinuousGap: metric == .power ? 15 : 4.5)
@@ -228,6 +238,7 @@ private struct TimedGraphCard: View {
     let history: MetricHistory
     let secondaryHistory: MetricHistory?
     let accent: Color
+    let companion: Color
     let secondaryColor: Color?
     let formatter: (Double) -> String
     let height: CGFloat
@@ -281,11 +292,12 @@ private struct TimedGraphCard: View {
                 secondary.first { $0.timestamp == selected.timestamp }
             } ?? (selection == nil ? secondary.last : nil)
 
-        return GlassCard(padding: 14) {
-            VStack(alignment: .leading, spacing: 12) {
+        return GlassCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 7) {
                 HStack {
+                    Image(systemName: "waveform.path.ecg").foregroundStyle(companion)
                     Text(title.uppercased())
-                        .font(Theme.smallCaption).tracking(1).foregroundStyle(Theme.textSecondary)
+                        .font(Theme.console(11, weight: .bold)).tracking(0.5).foregroundStyle(accent)
                     Spacer(minLength: 4)
                     HStack(spacing: 2) {
                         ForEach(HistoryRange.allCases) { option in
@@ -294,9 +306,9 @@ private struct TimedGraphCard: View {
                                 selectedTimestamp = nil
                             } label: {
                                 Text(option.label).font(Theme.smallCaption)
-                                    .foregroundStyle(range == option ? Theme.textPrimary : Theme.textSecondary)
+                                    .foregroundStyle(range == option ? companion : Theme.textSecondary)
                                     .padding(.horizontal, 7).padding(.vertical, 4)
-                                    .background(range == option ? accent.opacity(0.22) : .clear, in: Capsule())
+                                    .background(range == option ? companion.opacity(0.14) : .clear, in: Capsule())
                             }
                             .buttonStyle(.plain)
                             .accessibleControlFocus(cornerRadius: 10)
@@ -322,19 +334,21 @@ private struct TimedGraphCard: View {
 
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Text(current.map { formatter($0.value) } ?? "—")
-                        .font(Theme.rounded(26, weight: .bold)).foregroundStyle(Theme.textPrimary)
-                        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                        .font(Theme.console(21, weight: .bold)).foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1).minimumScaleFactor(0.7)
                     Text(displayMode)
-                        .font(Theme.smallCaption).foregroundStyle(accent)
+                        .font(Theme.console(10, weight: .semibold))
+                        .foregroundStyle(frozen == nil ? companion : Theme.accentOrange)
                     Spacer(minLength: 0)
-                }
-                if let current {
-                    Text(current.timestamp, format: .dateTime.month().day().hour().minute().second())
-                        .font(Theme.smallCaption).foregroundStyle(Theme.textSecondary).monospacedDigit()
+                    if let current {
+                        Text(current.timestamp, format: .dateTime.month().day().hour().minute().second())
+                            .font(Theme.smallCaption).foregroundStyle(Theme.textSecondary).monospacedDigit()
+                    }
                 }
 
                 TimedMetricPlot(
-                    window: window, secondary: secondary, accent: accent, secondaryColor: secondaryColor,
+                    window: window, secondary: secondary, accent: accent, companion: companion,
+                    secondaryColor: secondaryColor,
                     ceiling: ceiling, selection: selection, formatter: formatter,
                     maximumContinuousGap: maximumContinuousGap,
                     onHover: { sample in
@@ -347,7 +361,7 @@ private struct TimedGraphCard: View {
                         }
                     }
                 )
-                .frame(height: height)
+                .frame(height: height - 16)
                 .focusable()
                 .accessibleControlFocus(cornerRadius: 6)
                 .accessibilityLabel("\(title) chart")
@@ -443,6 +457,7 @@ private struct TimedMetricPlot: View {
     let window: MetricHistoryWindow
     let secondary: [TimedMetricSample]
     let accent: Color
+    let companion: Color
     let secondaryColor: Color?
     let ceiling: Double
     let selection: TimedMetricSample?
@@ -454,16 +469,23 @@ private struct TimedMetricPlot: View {
         GeometryReader { geometry in
             Canvas { context, size in
                 let plot = CGRect(x: 0, y: 5, width: size.width, height: max(1, size.height - 10))
-                for level in [0.0, 0.5, 1.0] {
+                var ticks = Path()
+                for column in 0...20 {
+                    let x = plot.width * CGFloat(column) / 20
+                    ticks.move(to: CGPoint(x: x, y: plot.minY))
+                    ticks.addLine(to: CGPoint(x: x, y: plot.maxY))
+                }
+                context.stroke(ticks, with: .color(Theme.gridLine), style: StrokeStyle(lineWidth: 1, dash: [1, 4]))
+                for level in [0.0, 0.25, 0.5, 0.75, 1.0] {
                     let y = plot.maxY - plot.height * level
                     var grid = Path()
                     grid.move(to: CGPoint(x: plot.minX, y: y))
                     grid.addLine(to: CGPoint(x: plot.maxX, y: y))
                     context.stroke(grid, with: .color(Theme.gridLine), lineWidth: 0.5)
                 }
-                draw(window.points, color: accent, plot: plot, context: &context)
+                draw(window.points, color: accent, highlight: companion, plot: plot, context: &context)
                 if let secondaryColor {
-                    draw(secondary, color: secondaryColor, plot: plot, context: &context)
+                    draw(secondary, color: secondaryColor, highlight: secondaryColor, plot: plot, context: &context)
                 }
                 if let selection {
                     let location = point(selection, plot: plot)
@@ -477,6 +499,7 @@ private struct TimedMetricPlot: View {
                         with: .color(Theme.textPrimary))
                 }
             }
+            .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: 4))
             .onContinuousHover { phase in
                 switch phase {
                 case .active(let location):
@@ -505,9 +528,10 @@ private struct TimedMetricPlot: View {
     }
 
     private func draw(
-        _ samples: [TimedMetricSample], color: Color, plot: CGRect, context: inout GraphicsContext
+        _ samples: [TimedMetricSample], color: Color, highlight: Color, plot: CGRect, context: inout GraphicsContext
     ) {
         var line = Path()
+        var area = Path()
         var dots = Path()
         var previous: TimedMetricSample?
         for sample in samples {
@@ -516,14 +540,41 @@ private struct TimedMetricPlot: View {
                 sample.timestamp.timeIntervalSince(previous.timestamp) <= maximumContinuousGap
             {
                 line.addLine(to: location)
+                // Only shade measured intervals. Missing time and bucketed samples stay blank.
+                let start = point(previous, plot: plot)
+                area.move(to: start)
+                area.addLine(to: location)
+                area.addLine(to: CGPoint(x: location.x, y: plot.maxY))
+                area.addLine(to: CGPoint(x: start.x, y: plot.maxY))
+                area.closeSubpath()
             } else {
                 line.move(to: location)
             }
             dots.addEllipse(in: CGRect(x: location.x - 1.5, y: location.y - 1.5, width: 3, height: 3))
             previous = sample
         }
-        context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-        context.fill(dots, with: .color(color))
+        let top = CGPoint(x: 0, y: plot.minY)
+        let bottom = CGPoint(x: 0, y: plot.maxY)
+        context.fill(
+            area,
+            with: .linearGradient(
+                Gradient(colors: [highlight.opacity(0.52), color.opacity(0.32), color.opacity(0.04)]),
+                startPoint: top, endPoint: bottom))
+        context.stroke(line, with: .color(color.opacity(0.16)), lineWidth: 5)
+        context.stroke(
+            line, with: .linearGradient(Gradient(colors: [highlight, color]), startPoint: top, endPoint: bottom),
+            style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+        if let last = samples.last, window.range == .fiveMinutes {
+            let tip = point(last, plot: plot)
+            context.fill(
+                Path(ellipseIn: CGRect(x: tip.x - 5, y: tip.y - 5, width: 10, height: 10)),
+                with: .color(color.opacity(0.28)))
+            context.fill(
+                Path(ellipseIn: CGRect(x: tip.x - 2.5, y: tip.y - 2.5, width: 5, height: 5)),
+                with: .color(highlight))
+        }
+        context.fill(
+            dots, with: .linearGradient(Gradient(colors: [highlight, color]), startPoint: top, endPoint: bottom))
     }
 }
 

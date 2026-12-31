@@ -52,10 +52,11 @@ struct TabPillBar: View {
         HStack(spacing: 3) {
             ForEach(topics) { tab in
                 let isActive = tab == selection
+                let tint = tab == .overview ? Theme.accentTeal : Theme.accent(for: tab.metric)
                 Button {
                     selection = tab
                 } label: {
-                    VStack(spacing: 5) {
+                    VStack(spacing: 4) {
                         Image(systemName: tab.icon)
                             .font(.system(size: 13, weight: .medium))
                         Text(tab.rawValue)
@@ -63,16 +64,16 @@ struct TabPillBar: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                     }
-                    .foregroundStyle(isActive ? Theme.textPrimary : Theme.textSecondary)
+                    .foregroundStyle(isActive ? tint : Theme.textSecondary)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
+                    .padding(.vertical, 6)
                     .background {
                         if isActive {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(Theme.cardFillRaised)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.cardStroke)
-                                )
+                            RoundedRectangle(cornerRadius: 7)
+                                .fill(tint.opacity(0.11))
+                                .overlay(alignment: .bottom) {
+                                    Capsule().fill(tint).frame(width: 26, height: 2)
+                                }
                                 .matchedGeometryEffect(id: "tab-pill", in: tabNamespace, isSource: true)
                         }
                     }
@@ -84,13 +85,8 @@ struct TabPillBar: View {
                 .help("\(tab.rawValue) (press \(tab.keyEquivalent) when not editing text)")
             }
         }
-        .padding(4)
-        .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: 12).fill(Theme.insetFill)
-                RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.insetStroke, lineWidth: 1)
-            }
-        )
+        .padding(2)
+        .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: 9))
         .animation(Theme.quickSpring, value: selection)
     }
 

@@ -8,45 +8,56 @@ struct OverviewView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.sectionGap) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Your Mac, at a glance.")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                Text("Live activity. A clearer picture.")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            .padding(.vertical, 4)
+            Nightshift(store: store, showCPU: preferences.isModuleVisible(.cpu), thermal: thermalLabel)
+                .help("The desk monitor traces the last 24 CPU samples when CPU is enabled.")
 
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
                 if preferences.isModuleVisible(.cpu) {
-                    metricTile(
-                        .cpu, value: store.hasCPUReading ? String(format: "%.0f%%", store.cpuUsage) : "—",
-                        detail: !store.hasCPUReading
-                            ? "Waiting for a measured interval" : "\(store.perCoreCPU.count) active cores",
-                        history: store.cpuHistory, ceiling: 100)
+                    tile(.cpu) {
+                        value(store.hasCPUReading ? String(format: "%.0f%%", store.cpuUsage) : "—")
+                        detail(store.hasCPUReading ? "\(store.perCoreCPU.count) cores" : "Measuring…")
+                    } instrument: {
+                        CoreLights(cores: store.hasCPUReading ? store.perCoreCPU : [])
+                    }
+                    .help("CPU use · one column per core. Open for history and processes.")
                 }
                 if preferences.isModuleVisible(.memory) {
-                    metricTile(
-                        .memory, value: store.memoryTotal == 0 ? "—" : String(format: "%.0f%%", store.memoryUsage),
-                        detail: store.memoryTotal == 0
-                            ? "Waiting for samples" : "\(ByteFormatter.format(store.memoryUsed)) in use",
-                        history: store.memoryHistory,
-                        ceiling: Double(store.memoryTotal))
+                    tile(.memory) {
+                        value(store.memoryTotal == 0 ? "—" : String(format: "%.0f%%", store.memoryUsage))
+                        detail(store.memoryTotal == 0 ? "Measuring…" : ByteFormatter.format(store.memoryUsed))
+                    } instrument: {
+                        CellBank(
+                            fraction: store.memoryTotal == 0 ? 0 : store.memoryUsage / 100,
+                            color: Theme.accentViolet, rows: 4, columns: 25)
+                    }
+                    .help("Memory in use · each block represents 1% of RAM. Open for a breakdown.")
                 }
                 if preferences.isModuleVisible(.network) {
-                    metricTile(
-                        .network,
-                        value: !store.hasMeasuredNetworkInterval ? "—" : ByteFormatter.formatRate(store.netInRate),
-                        detail: store.hasMeasuredNetworkInterval
-                            ? "↓ Download · ↑ \(ByteFormatter.formatRate(store.netOutRate))"
-                            : "Waiting for a measured interval",
-                        history: store.netInHistory, ceiling: nil)
+                    tile(.network) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            rate("↓", store.netInRate, color: Theme.accentTeal)
+                            rate("↑", store.netOutRate, color: Theme.accentBlue)
+                        }
+                    } instrument: {
+                        TrafficLanes(
+                            store: store, incoming: store.hasMeasuredNetworkInterval ? store.netInRate : 0,
+                            outgoing: store.hasMeasuredNetworkInterval ? store.netOutRate : 0)
+                    }
+                    .help("Download above, upload below. More lights mean higher transfer rates.")
                 }
                 if preferences.isModuleVisible(.disk) {
-                    metricTile(
-                        .disk, value: store.diskTotal == 0 ? "—" : ByteFormatter.formatStorage(store.diskFree),
-                        detail: "Available on home volume", history: [], ceiling: nil)
+                    tile(.disk) {
+                        value(store.diskTotal == 0 ? "—" : ByteFormatter.formatStorage(store.diskFree))
+                        detail("free")
+                    } instrument: {
+                        VStack(spacing: 3) {
+                            CellBank(
+                                fraction: store.diskTotal == 0 ? 0 : store.diskUsage / 100, color: Theme.accentOrange)
+                            detail(store.diskTotal == 0 ? "Measuring…" : String(format: "%.0f%% used", store.diskUsage))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .help("Home volume · open for volumes, reads, writes and cleanup.")
                 }
             }
 
@@ -60,10 +71,16 @@ struct OverviewView: View {
                                 .foregroundStyle(powerAccent)
                                 .font(.title3)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("Power").font(.headline).foregroundStyle(Theme.textPrimary)
+                                Text("POWER").font(Theme.console(11, weight: .bold)).tracking(1).foregroundStyle(
+                                    powerAccent)
                                 Text(powerDetail).font(Theme.captionFont).foregroundStyle(Theme.textSecondary)
+                                    .lineLimit(2)
                             }
-                            Spacer()
+                            Spacer(minLength: 4)
+                            if store.power.hasBattery && store.power.hasChargeReading {
+                                CellBank(fraction: store.power.chargePercent / 100, color: powerAccent, columns: 16)
+                                    .frame(width: 94, height: 15)
+                            }
                             Text(
                                 store.power.hasBattery
                                     ? (store.power.hasChargeReading
@@ -76,44 +93,46 @@ struct OverviewView: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ConsoleButtonStyle(color: powerAccent))
                 .accessibleControlFocus(cornerRadius: Theme.cardCorner)
             }
 
+            if preferences.isModuleVisible(.memory)
+                || (preferences.isModuleVisible(.cpu) && store.topProcessName != "—")
+            {
+                GlassCard(padding: 12) {
+                    VStack(spacing: 10) {
+                        if store.topProcessName != "—", preferences.isModuleVisible(.cpu) {
+                            Button {
+                                onSelect(.cpu)
+                            } label: {
+                                signalRow(
+                                    "Top CPU",
+                                    value: "\(store.topProcessName)  \(String(format: "%.1f%%", store.topProcessCPU))",
+                                    icon: "cpu", color: Theme.accentBlue
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibleControlFocus(cornerRadius: 6)
+                            .help("Open processes. App CPU percentages are per core, so can exceed 100%.")
+                        }
+                        if preferences.isModuleVisible(.memory) {
+                            signalRow(
+                                "Memory pressure",
+                                value: store.memoryBreakdown.hasReading
+                                    ? "\(store.memoryBreakdown.pressure.rawValue) · estimate" : "Sampling…",
+                                icon: "memorychip",
+                                color: store.memoryBreakdown.hasReading
+                                    ? Theme.pressureColor(store.memoryBreakdown.pressure) : Theme.textSecondary)
+                        }
+                    }
+                }
+            }
             if preferences.showInsights {
                 InsightsCard(
                     insights: store.monitoringInsights(visibleModules: preferences.visibleModules), onSelect: onSelect)
             }
-
-            GlassCard(padding: 14) {
-                VStack(alignment: .leading, spacing: 12) {
-                    SectionLabel(text: "Current signals")
-                    signalRow("Thermal state", value: thermalLabel, icon: "thermometer.medium", color: thermalColor)
-                    Divider()
-                    signalRow(
-                        "Memory headroom",
-                        value: !store.memoryBreakdown.hasReading
-                            ? "Sampling…" : "\(store.memoryBreakdown.pressure.rawValue) · estimate",
-                        icon: "memorychip",
-                        color: store.memoryBreakdown.hasReading
-                            ? Theme.pressureColor(store.memoryBreakdown.pressure) : Theme.textSecondary)
-                    if store.topProcessName != "—", preferences.isModuleVisible(.cpu) {
-                        Divider()
-                        Button {
-                            onSelect(.cpu)
-                        } label: {
-                            signalRow(
-                                "Top CPU consumer", value: store.topProcessName, icon: "cpu", color: Theme.textSecondary
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibleControlFocus(cornerRadius: 6)
-                        .help("See the apps using the most CPU")
-                    }
-                }
-            }
-            SystemFooterCard(info: store.systemInfo)
             HStack(spacing: 5) {
                 Image(systemName: "lock.shield")
                 Text("On your Mac. Only on your Mac.")
@@ -150,7 +169,13 @@ struct OverviewView: View {
     }
 
     private var powerDetail: String {
-        if store.power.hasBattery { return store.power.timeRemainingFormatted }
+        if store.power.hasBattery {
+            let time = store.power.timeRemainingFormatted
+            if let watts = store.power.systemPowerWatts, watts.isFinite, watts >= 0 {
+                return String(format: "%.1f W · %@", watts, time)
+            }
+            return time
+        }
         return store.power.isPluggedIn ? "No internal battery" : "Power details unavailable"
     }
 
@@ -169,60 +194,54 @@ struct OverviewView: View {
         }
     }
 
-    private var thermalColor: Color {
-        guard hasThermalReading else { return Theme.textSecondary }
-        switch store.systemInfo.thermalState {
-        case .nominal: return Theme.accentGreen
-        case .fair: return Theme.accentOrange
-        case .serious, .critical: return Theme.accentRed
-        @unknown default: return Theme.textSecondary
-        }
-    }
-
-    private func metricTile(_ tab: MetricTab, value: String, detail: String, history: [Double], ceiling: Double?)
-        -> some View
-    {
-        Button {
+    private func tile<Reading: View, Instrument: View>(
+        _ tab: MetricTab, @ViewBuilder reading: () -> Reading, @ViewBuilder instrument: () -> Instrument
+    ) -> some View {
+        let color = Theme.accent(for: tab.metric)
+        return Button {
             onSelect(tab)
         } label: {
-            GlassCard(padding: 14) {
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack {
-                        Image(systemName: tab.icon).foregroundStyle(Theme.accent(for: tab.metric))
-                        Text(tab.rawValue).foregroundStyle(Theme.textSecondary)
-                        Spacer(minLength: 0)
+            GlassCard(padding: 12) {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 6) {
+                        Image(systemName: tab.icon)
+                        Text(tab.rawValue.uppercased()).tracking(1)
+                        Spacer()
                         Image(systemName: "arrow.up.right").foregroundStyle(Theme.textTertiary)
                     }
-                    .font(Theme.captionFont)
-                    Text(value)
-                        .font(Theme.rounded(25, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .monospacedDigit()
-                        .lineLimit(1).minimumScaleFactor(0.65)
-                    Text(detail)
-                        .font(Theme.smallCaption).foregroundStyle(Theme.textSecondary)
-                        .lineLimit(1).minimumScaleFactor(0.8)
-                    if tab == .disk {
-                        HStack(spacing: 8) {
-                            UsageBar(
-                                value: Double(store.diskUsed), maxValue: Double(store.diskTotal),
-                                color: Theme.accentOrange, width: 80)
-                            Text(store.diskTotal == 0 ? "—" : String(format: "%.0f%% used", store.diskUsage))
-                                .font(Theme.smallCaption).foregroundStyle(Theme.textSecondary).monospacedDigit()
-                        }
-                        .frame(height: 28)
-                    } else {
-                        MiniTrend(values: history, color: Theme.accent(for: tab.metric), ceiling: ceiling)
-                            .frame(height: 28)
-                    }
+                    .font(Theme.console(11, weight: .bold))
+                    .foregroundStyle(color)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) { reading() }
+                        .frame(height: 38)
+                    instrument().frame(height: 29)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ConsoleButtonStyle(color: color))
         .accessibleControlFocus(cornerRadius: Theme.cardCorner)
-        .help("Show \(tab.rawValue.lowercased()) details")
+    }
+
+    private func value(_ text: String) -> some View {
+        Text(text).font(Theme.console(23, weight: .bold))
+            .foregroundStyle(Theme.textPrimary).lineLimit(1).minimumScaleFactor(0.7)
+    }
+
+    private func detail(_ text: String) -> some View {
+        Text(text).font(Theme.captionFont).monospacedDigit()
+            .foregroundStyle(Theme.textSecondary).lineLimit(1).minimumScaleFactor(0.8)
+    }
+
+    private func rate(_ arrow: String, _ rate: Double, color: Color) -> some View {
+        let text = store.hasMeasuredNetworkInterval ? ByteFormatter.formatRate(rate) : "—"
+        return HStack(spacing: 6) {
+            Text(arrow).foregroundStyle(color)
+            Text(text).foregroundStyle(Theme.textPrimary)
+        }
+        .font(Theme.console(14, weight: .semibold))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(arrow == "↓" ? "Download" : "Upload")
+        .accessibilityValue(text)
     }
 
     private func signalRow(_ title: String, value: String, icon: String, color: Color) -> some View {
@@ -236,25 +255,19 @@ struct OverviewView: View {
     }
 }
 
-private struct MiniTrend: View {
-    let values: [Double]
+private struct ConsoleButtonStyle: ButtonStyle {
     let color: Color
-    let ceiling: Double?
+    @State private var hovered = false
 
-    var body: some View {
-        Canvas { context, size in
-            let samples = Array(values.suffix(30)).map { $0.isFinite ? max(0, $0) : 0 }
-            guard samples.count > 1 else { return }
-            let limit = max(ceiling ?? (samples.max() ?? 1) * 1.15, 1)
-            let points = samples.enumerated().map { index, value in
-                CGPoint(
-                    x: size.width * Double(index) / Double(samples.count - 1),
-                    y: size.height - 2 - (size.height - 4) * min(1, value / limit))
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .overlay {
+                RoundedRectangle(cornerRadius: Theme.cardCorner)
+                    .strokeBorder(color.opacity(hovered ? 0.85 : 0))
+                    .allowsHitTesting(false)
             }
-            var line = Path()
-            line.addLines(points)
-            context.stroke(
-                line, with: .color(color), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
-        }
+            .opacity(configuration.isPressed ? 0.74 : 1)
+            .onHover { hovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovered)
     }
 }

@@ -17,26 +17,26 @@ struct DashboardHeader: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "waveform.path.ecg")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(Theme.textPrimary)
-                .frame(width: 32, height: 32)
-                .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text("SystemPulse")
-                    .font(Theme.titleFont)
-                    .foregroundStyle(Theme.textPrimary)
-                Text(tab == .overview ? "Personal system monitor" : "\(tab.rawValue) insights")
-                    .font(Theme.captionFont)
-                    .foregroundStyle(Theme.textSecondary)
+            Image(systemName: "terminal.fill")
+                .font(.system(size: 23, weight: .semibold))
+                .foregroundStyle(Theme.accentTeal)
+                .accessibilityHidden(true)
+            HStack(spacing: 0) {
+                Text("System").foregroundStyle(Theme.textPrimary)
+                Text("Pulse").foregroundStyle(Theme.accentTeal)
             }
+            .font(Theme.titleFont)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("SystemPulse")
             Spacer(minLength: 4)
             HStack(spacing: 5) {
                 Circle().fill(statusInfo.color).frame(width: 5, height: 5)
-                Text(statusInfo.label)
-                    .font(Theme.smallCaption)
+                Text(statusInfo.label.uppercased())
+                    .font(Theme.console(10, weight: .bold)).tracking(0.8)
             }
-            .foregroundStyle(Theme.textSecondary)
+            .foregroundStyle(statusInfo.color)
+            .padding(.horizontal, 8).frame(height: 22)
+            .background(statusInfo.color.opacity(0.09), in: Capsule())
             DiagnosticsExportButton(makeSnapshot: { store.diagnosticSnapshot() }) { message, isError in
                 store.showToast(message, isError: isError)
             }

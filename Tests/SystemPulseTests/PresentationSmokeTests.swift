@@ -5,6 +5,31 @@ import XCTest
 @testable import SystemPulse
 
 final class PresentationSmokeTests: XCTestCase {
+    @MainActor
+    func testNightshiftLoadsAndIdleTrafficStaysDark() async throws {
+        let image = try XCTUnwrap(Nightshift.art)
+        XCTAssertEqual(image.size.width / image.size.height, 1792.0 / 592.0, accuracy: 0.01)
+        for value in [0.0, -1, .nan, .infinity] {
+            XCTAssertEqual(TrafficLanes.lights(value), 0)
+        }
+        XCTAssertEqual(TrafficLanes.lights(0.1), 1)
+        XCTAssertGreaterThan(TrafficLanes.lights(1_000_000), TrafficLanes.lights(1_000))
+        XCTAssertEqual(TrafficLanes.lights(.greatestFiniteMagnitude), 10)
+    }
+
+    @MainActor
+    func testAllDetailScenesAndPowerOverlayMatchSpriteCoordinates() async throws {
+        for tab in MetricTab.allCases where tab != .overview {
+            let image = try XCTUnwrap(DistrictHeader.artwork[tab], tab.rawValue)
+            let bitmap = try XCTUnwrap(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+            XCTAssertEqual(bitmap.width, 1792, tab.rawValue)
+            XCTAssertEqual(bitmap.height, 592, tab.rawValue)
+        }
+        let patch = try XCTUnwrap(DistrictHeader.sky?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        XCTAssertEqual(patch.width, 910)
+        XCTAssertEqual(patch.height, 200)
+    }
+
     /// Exercises every topic in both appearances without starting timers or touching real processes/files.
     @MainActor
     func testEveryTopicRendersInBothAppearances() async throws {
@@ -357,8 +382,11 @@ final class PresentationSmokeTests: XCTestCase {
             cached: 3 << 30, free: 4 << 30, total: 16 << 30, swapUsed: 512 << 20)
         store.memoryHistory = wave.map { (8.6 + $0 / 100) * 1_073_741_824 }
         store.memoryHistory[store.memoryHistory.count - 1] = Double(store.memoryUsed)
-        store.netInRate = 1_800_000
-        store.netOutRate = 120_000
+        let now = Date()
+        store.applyNetwork(.init(timestamp: now.addingTimeInterval(-1)))
+        store.applyNetwork(.init(bytesIn: 1_800_000, bytesOut: 120_000, timestamp: now))
+        store.downloadTimeline.reset()
+        store.uploadTimeline.reset()
         store.netInHistory = wave.map { $0 * 50_000 }
         store.netOutHistory = wave.map { $0 * 3_000 }
         store.netInHistory[store.netInHistory.count - 1] = store.netInRate
@@ -383,7 +411,6 @@ final class PresentationSmokeTests: XCTestCase {
         store.powerDrawHistory = wave.map { 6 + $0 / 10 }
         store.powerDrawHistory[store.powerDrawHistory.count - 1] = 8.4
         store.powerDrawPeak = store.powerDrawHistory.max() ?? 0
-        let now = Date()
         for index in wave.indices {
             let timestamp = now.addingTimeInterval(Double(index - wave.count + 1) * 1.5)
             store.cpuTimeline.record(wave[index], at: timestamp)

@@ -13,6 +13,7 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "SystemPulse",
+            resources: [.copy("Art")],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),

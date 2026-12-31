@@ -1,160 +1,5 @@
 import SwiftUI
 
-// MARK: - Overview strip (live headline stats)
-
-struct OverviewStrip: View {
-    let store: MonitorStore
-    let tab: MetricTab
-
-    var body: some View {
-        GlassCard(padding: 12) {
-            HStack(spacing: 0) {
-                switch tab {
-                case .overview, .disk:
-                    EmptyView()
-                case .cpu:
-                    metricBlock(
-                        title: "CPU",
-                        value: store.hasCPUReading ? String(format: "%.0f%%", store.cpuUsage) : "—",
-                        subtitle: store.hasCPUReading
-                            ? "peak \(String(format: "%.0f%%", store.cpuPeak))" : "sampling…",
-                        color: Theme.accentBlue
-                    )
-                    divider
-                    metricBlock(
-                        title: "Load",
-                        value: store.systemInfo.uptime > 0
-                            ? String(format: "%.2f", store.systemInfo.loadAverage1) : "—",
-                        subtitle: store.systemInfo.uptime > 0
-                            ? String(
-                                format: "%.2f · %.2f", store.systemInfo.loadAverage5, store.systemInfo.loadAverage15)
-                            : "load averages",
-                        color: Theme.accentBlue
-                    )
-                    divider
-                    metricBlock(
-                        title: "Top",
-                        value: truncated(store.topProcessName, 10),
-                        subtitle: store.topProcessName == "—"
-                            ? "sampling…" : String(format: "%.1f%%", store.topProcessCPU),
-                        color: Theme.accent(for: .cpu)
-                    )
-                case .memory:
-                    metricBlock(
-                        title: "Used",
-                        value: store.memoryBreakdown.hasReading ? String(format: "%.0f%%", store.memoryUsage) : "—",
-                        subtitle: store.memoryBreakdown.hasReading
-                            ? ByteFormatter.format(store.memoryUsed) : "sampling…",
-                        color: Theme.accentViolet
-                    )
-                    divider
-                    metricBlock(
-                        title: "Headroom",
-                        value: store.memoryBreakdown.hasReading ? store.memoryBreakdown.pressure.rawValue : "—",
-                        subtitle: "estimated pressure",
-                        color: store.memoryBreakdown.hasReading
-                            ? Theme.pressureColor(store.memoryBreakdown.pressure) : Theme.textSecondary
-                    )
-                    divider
-                    metricBlock(
-                        title: "Wired",
-                        value: store.memoryBreakdown.hasReading
-                            ? ByteFormatter.format(store.memoryBreakdown.wired) : "—",
-                        subtitle: store.memoryBreakdown.hasReading
-                            ? "compressed \(ByteFormatter.format(store.memoryBreakdown.compressed))" : "sampling…",
-                        color: Theme.accentViolet
-                    )
-                case .network:
-                    metricBlock(
-                        title: "Down",
-                        value: store.hasMeasuredNetworkInterval
-                            ? ByteFormatter.formatRate(store.networkPageInRate) : "—",
-                        subtitle: "\(store.networkPeakLabel) \(ByteFormatter.formatRate(store.networkPageInPeak))",
-                        color: Theme.accentTeal
-                    )
-                    divider
-                    metricBlock(
-                        title: "Up",
-                        value: store.hasMeasuredNetworkInterval
-                            ? ByteFormatter.formatRate(store.networkPageOutRate) : "—",
-                        subtitle: "\(store.networkPeakLabel) \(ByteFormatter.formatRate(store.networkPageOutPeak))",
-                        color: Theme.accentBlue
-                    )
-                    divider
-                    metricBlock(
-                        title: "Session",
-                        value: ByteFormatter.format(store.networkPageTotalBytes),
-                        subtitle: "total transferred",
-                        color: Theme.accent(for: .network)
-                    )
-                case .power:
-                    metricBlock(
-                        title: store.power.hasBattery ? "Charge" : "Source",
-                        value: store.power.hasBattery
-                            ? (store.power.hasChargeReading ? String(format: "%.0f%%", store.power.chargePercent) : "—")
-                            : (store.power.isPluggedIn ? "AC" : "—"),
-                        subtitle: store.power.stateLabel,
-                        color: Theme.accent(for: .power)
-                    )
-                    divider
-                    metricBlock(
-                        title: "Draw",
-                        value: store.power.systemPowerWatts.map { String(format: "%.1f W", $0) } ?? "—",
-                        subtitle: store.powerDrawPeak > 0
-                            ? "peak \(String(format: "%.1f W", store.powerDrawPeak))" : "peak unavailable",
-                        color: Theme.accentOrange
-                    )
-                    divider
-                    metricBlock(
-                        title: store.power.hasBattery ? "Health" : "Adapter",
-                        value: store.power.hasBattery
-                            ? (store.power.healthPercent > 0
-                                ? String(format: "%.0f%%", min(100, store.power.healthPercent)) : "—")
-                            : (store.power.adapterWatts.map { "\($0) W" } ?? "—"),
-                        subtitle: store.power.hasBattery
-                            ? (store.power.hasCycleCountReading
-                                ? "\(store.power.cycleCount) cycles" : "cycles unavailable")
-                            : "power adapter",
-                        color: store.power.isHealthy ? Theme.accentGreen : Theme.accentOrange
-                    )
-                }
-            }
-        }
-    }
-
-    private var divider: some View {
-        Rectangle()
-            .fill(Theme.dividerColor)
-            .frame(width: 1, height: 36)
-            .padding(.horizontal, 8)
-    }
-
-    private func metricBlock(title: String, value: String, subtitle: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title.uppercased())
-                .font(Theme.smallCaption)
-                .tracking(0.5)
-                .foregroundStyle(Theme.textTertiary)
-            Text(value)
-                .font(Theme.valueFont)
-                .foregroundStyle(color)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            Text(subtitle)
-                .font(Theme.smallCaption)
-                .foregroundStyle(Theme.textTertiary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func truncated(_ s: String, _ n: Int) -> String {
-        s.count <= n ? s : String(s.prefix(n - 1)) + "…"
-    }
-}
-
 // MARK: - Per-core CPU
 
 struct PerCoreCPUCard: View {
@@ -172,22 +17,23 @@ struct PerCoreCPUCard: View {
                         .font(Theme.captionFont)
                         .foregroundStyle(Theme.textTertiary)
                 } else {
-                    let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: min(cores.count, 8))
+                    let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: min(cores.count, 10))
                     LazyVGrid(columns: columns, spacing: 6) {
                         ForEach(Array(cores.enumerated()), id: \.offset) { index, usage in
                             VStack(spacing: 5) {
+                                CoreLights(cores: [usage], spectrum: true).frame(width: 19, height: 30)
                                 Text("C\(index + 1)")
                                     .font(Theme.rounded(9, weight: .medium))
                                     .foregroundStyle(Theme.textSecondary)
                                 Text(String(format: "%.0f", usage))
                                     .font(Theme.rounded(12, weight: .bold))
                                     .monospacedDigit()
-                                    .foregroundStyle(usage > 80 ? Theme.accentOrange : Theme.accentBlue)
+                                    .foregroundStyle(usage > 80 ? Theme.accentOrange : Theme.accentTeal)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
                             .background(
-                                Theme.accentBlue.opacity(0.07 + min(100, max(0, usage)) / 100 * 0.3),
+                                Theme.insetFill,
                                 in: RoundedRectangle(cornerRadius: 9)
                             )
                             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.accentBlue.opacity(0.18)))
@@ -216,7 +62,7 @@ struct MemoryBreakdownCard: View {
         [
             .init(id: "app", label: "App", bytes: breakdown.app, color: Theme.accentBlue),
             .init(id: "wired", label: "Wired", bytes: breakdown.wired, color: Theme.accentViolet),
-            .init(id: "compressed", label: "Compressed", bytes: breakdown.compressed, color: Theme.accentTeal),
+            .init(id: "compressed", label: "Compressed", bytes: breakdown.compressed, color: Theme.pink),
             .init(id: "cached", label: "Cached", bytes: breakdown.cached, color: Theme.accentOrange),
             .init(id: "free", label: "Free", bytes: breakdown.free, color: Theme.accentGreen.opacity(0.7)),
         ]
@@ -395,9 +241,13 @@ struct DiskIOCard: View {
                     total: store.sessionBytesRead,
                     color: Theme.accentOrange
                 )
-                Rectangle()
-                    .fill(Theme.dividerColor)
-                    .frame(height: 1)
+                if store.hasMeasuredDiskIOInterval {
+                    TrafficLanes(
+                        store: store, incoming: store.diskReadRate, outgoing: store.diskWriteRate,
+                        incomingTint: Theme.accentOrange, outgoingTint: Theme.accentViolet
+                    )
+                    .frame(height: 18)
+                }
                 rateRow(
                     icon: "arrow.up.doc.fill",
                     label: "Write",
@@ -439,7 +289,7 @@ struct DiskIOCard: View {
                     .minimumScaleFactor(0.8)
             }
             Spacer(minLength: 8)
-            Text(ByteFormatter.formatRate(rate))
+            Text(store.hasMeasuredDiskIOInterval ? ByteFormatter.formatRate(rate) : "—")
                 .font(Theme.rowValueFont)
                 .foregroundStyle(Theme.textPrimary)
                 .monospacedDigit()

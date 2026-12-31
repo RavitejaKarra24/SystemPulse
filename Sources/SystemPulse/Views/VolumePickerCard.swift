@@ -15,8 +15,8 @@ struct VolumePickerCard: View {
     }
 
     var body: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 12) {
+        GlassCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
                 if volumes.isEmpty {
                     Label("No mounted volumes available", systemImage: "externaldrive.badge.questionmark")
                         .font(Theme.rowNameFont)
@@ -34,12 +34,17 @@ struct VolumePickerCard: View {
                         }
                     }
                     if let volume = selectedVolume {
-                        volumeDetails(volume)
+                        DisclosureGroup("Volume details and shared space") {
+                            VStack(alignment: .leading, spacing: 6) {
+                                volumeDetails(volume)
+                                note("APFS volumes share space; their capacities are not additive.")
+                            }.padding(.top, 4)
+                        }
+                        .font(Theme.captionFont)
+                        .foregroundStyle(Theme.accentBlue)
                     }
                 }
 
-                Divider()
-                note("APFS volumes share space; their capacities are not additive.")
                 note(
                     "Cleanup still scans your home folder. Scan sizes are logical, not guaranteed space recovered."
                 )

@@ -1,35 +1,41 @@
 import SwiftUI
 
-/// Quiet, native surfaces with color reserved for measurements and status.
+/// Nightshift: phosphor on ink in the dark, printer inks on cool paper in daylight.
 enum Theme {
+    private static func ink(_ night: Int, _ day: Int) -> Color {
+        Color(
+            nsColor: NSColor(name: nil) { appearance in
+                let rgb = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? night : day
+                return NSColor(
+                    srgbRed: CGFloat(rgb >> 16) / 255,
+                    green: CGFloat(rgb >> 8 & 255) / 255,
+                    blue: CGFloat(rgb & 255) / 255, alpha: 1)
+            })
+    }
 
-    // MARK: - Core Palette
+    static let background = ink(0x080E19, 0xEAF1F7)
+    static let cardFill = ink(0x101B2B, 0xFBFDFF)
+    static let cardFillRaised = ink(0x192B40, 0xFFFFFF)
+    static let cardStroke = ink(0x273B50, 0xBFCDDA)
+    static let insetFill = ink(0x0A1421, 0xE1EBF3)
+    static let insetStroke = cardStroke
+    static let rowHover = accentTeal.opacity(0.10)
 
-    static let background = Color(nsColor: .windowBackgroundColor)
-    static let cardFill = Color(nsColor: .controlBackgroundColor)
-    static let cardFillRaised = Color(nsColor: .textBackgroundColor)
-    static let cardStroke = Color(nsColor: .separatorColor)
-    static let insetFill = Color.primary.opacity(0.035)
-    static let insetStroke = Color(nsColor: .separatorColor)
-    static let rowHover = Color.primary.opacity(0.055)
+    static let accentBlue = ink(0x66C7FF, 0x005DA1)
+    static let accentViolet = ink(0xC8A5FF, 0x7032AE)
+    static let pink = ink(0xFF92CD, 0xA7246B)
+    static let accentTeal = ink(0x39F7CA, 0x006952)
+    static let accentOrange = ink(0xFFB36F, 0x9A4705)
+    static let accentGreen = ink(0xA4F57E, 0x276719)
+    static let accentRed = ink(0xFF829B, 0xAB1545)
+    static let accentYellow = ink(0xFFE378, 0x815600)
 
-    // MARK: - Accent colors
-
-    static let accentBlue = Color(nsColor: .systemBlue)
-    static let accentViolet = Color(nsColor: .systemPurple)
-    static let accentTeal = Color(nsColor: .systemTeal)
-    static let accentOrange = Color(nsColor: .systemOrange)
-    static let accentGreen = Color(nsColor: .systemGreen)
-    static let accentRed = Color(nsColor: .systemRed)
-    static let accentYellow = Color(nsColor: .systemYellow)
-
-    static let textPrimary = Color.primary
-    static let textSecondary = Color.secondary
-    static let textTertiary = Color(nsColor: .tertiaryLabelColor)
-
-    static let gridLine = Color.primary.opacity(0.09)
-    static let trackColor = Color.primary.opacity(0.07)
-    static let dividerColor = Color(nsColor: .separatorColor)
+    static let textPrimary = ink(0xEDFAFF, 0x0B1D31)
+    static let textSecondary = ink(0xB3C9DD, 0x364F65)
+    static let textTertiary = ink(0x92AFC7, 0x496175)
+    static let gridLine = textSecondary.opacity(0.18)
+    static let trackColor = ink(0x24374C, 0xDAE6F0)
+    static let dividerColor = cardStroke
 
     // MARK: - Metric coloring
 
@@ -45,19 +51,6 @@ enum Theme {
         case .disk: return accentOrange
         case .power: return accentGreen
         }
-    }
-
-    static func ringGradient(for metric: MetricType) -> AngularGradient {
-        let c = accent(for: metric)
-        return AngularGradient(
-            gradient: Gradient(colors: [
-                c.opacity(0.40),
-                c,
-                c.opacity(0.90),
-                c.opacity(0.55),
-            ]),
-            center: .center, startAngle: .degrees(-90), endAngle: .degrees(270)
-        )
     }
 
     static func pillGradient(for metric: MetricType) -> LinearGradient {
@@ -86,11 +79,11 @@ enum Theme {
 
     // MARK: - Layout
 
-    static let popoverWidth: CGFloat = 420
-    static let cardCorner: CGFloat = 14
+    static let popoverWidth: CGFloat = 460
+    static let cardCorner: CGFloat = 11
     static let pillCorner: CGFloat = 10
-    static let outerPadding: CGFloat = 20
-    static let sectionGap: CGFloat = 14
+    static let outerPadding: CGFloat = 14
+    static let sectionGap: CGFloat = 10
 
     // MARK: - Typography
 
@@ -98,15 +91,19 @@ enum Theme {
         .system(size: size, weight: weight, design: .default)
     }
 
-    static let titleFont = rounded(16, weight: .semibold)
+    static func console(_ size: CGFloat, weight: Font.Weight = .medium) -> Font {
+        .system(size: size, weight: weight, design: .monospaced)
+    }
+
+    static let titleFont = console(17, weight: .bold)
     static let tabFont = rounded(10.5, weight: .medium)
-    static let bigValueFont = rounded(28, weight: .bold)
+    static let bigValueFont = console(27, weight: .bold)
     static let heroFont = rounded(22, weight: .bold)
-    static let valueFont = rounded(15, weight: .semibold)
+    static let valueFont = console(15, weight: .semibold)
     static let rowNameFont = rounded(13, weight: .medium)
     static let rowValueFont = rounded(13, weight: .semibold)
     static let captionFont = rounded(11, weight: .regular)
-    static let smallCaption = rounded(10, weight: .medium)
+    static let smallCaption = rounded(11, weight: .medium)
     static let badgeFont = rounded(10, weight: .semibold)
     static let buttonFont = rounded(13, weight: .semibold)
 
@@ -266,8 +263,8 @@ struct SectionLabel: View {
     var body: some View {
         HStack {
             Text(text.uppercased())
-                .font(Theme.smallCaption)
-                .tracking(0.6)
+                .font(Theme.console(11, weight: .semibold))
+                .tracking(0.8)
                 .foregroundStyle(Theme.textTertiary)
             Spacer()
             if let trailing {

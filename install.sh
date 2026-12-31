@@ -17,6 +17,12 @@ if ! xcrun --find swift >/dev/null 2>&1; then
 fi
 
 "$ROOT_DIR/scripts/build-app.sh"
+if [[ "${SKIP_LOCAL_INSTALL:-}" == "1" ]]; then exit 0; fi
+codesign --verify --deep --strict "$DESTINATION_APP"
+# Only the explicit local install consumes dist; archive builds still need it.
+SOURCE_APP="$ROOT_DIR/dist/$APP_NAME.app"
+cmp "$SOURCE_APP/Contents/MacOS/$APP_NAME" "$DESTINATION_APP/Contents/MacOS/$APP_NAME"
+rm -rf "$SOURCE_APP"
 open "$DESTINATION_APP"
 
 echo "Installed and opened $DESTINATION_APP"
